@@ -249,7 +249,9 @@ NORM_GREECE_EGSA = BoundaryNorm(boundaries=BOUNDS_GREECE_EGSA, ncolors=CMAP_GREE
 # Magenta/violet ramp: a clearly different hue from the blue rain ramp,
 # and darker/more saturated at every step, so even light snow stands out.
 CMAP_SNOW_GREECE_EGSA = ListedColormap(["#f4a6dd", "#e05cc4", "#b5179e", "#7209b7"])
-CMAP_SNOW_GREECE_EGSA.set_under("#ffffff")
+# Trace snow below the first break (0.1 mm/h) still gets a pale pink, so no
+# snowflake ever sits on a white cell.
+CMAP_SNOW_GREECE_EGSA.set_under("#fce4f5")
 CMAP_SNOW_GREECE_EGSA.set_over("#3a0ca3")
 CMAP_SNOW_GREECE_EGSA.set_bad("#ffffff")
 
@@ -759,19 +761,26 @@ def downsample_mask_points(grid_x, grid_y, mask, max_points=5000, min_sep=0.04, 
     rng = np.random.default_rng(seed)
     pts = pts[rng.permutation(len(pts))]
 
+    # Every candidate is checked against ALL kept points: a KD-tree of the
+    # older ones (rebuilt every 150) plus a brute-force check of the recent ones.
     kept = []
     kept_tree = None
+    tree_count = 0
 
     for p in pts:
-        if not kept:
-            kept.append(p)
-            kept_tree = cKDTree(np.array(kept))
-        else:
+        too_close = False
+        if kept_tree is not None:
             d, _ = kept_tree.query(p, k=1)
-            if d >= min_sep:
-                kept.append(p)
-                if len(kept) % 150 == 0:
-                    kept_tree = cKDTree(np.array(kept))
+            too_close = d < min_sep
+        if not too_close and len(kept) > tree_count:
+            recent = np.asarray(kept[tree_count:])
+            too_close = np.min(np.hypot(recent[:, 0] - p[0], recent[:, 1] - p[1])) < min_sep
+        if too_close:
+            continue
+        kept.append(p)
+        if len(kept) - tree_count >= 150:
+            kept_tree = cKDTree(np.array(kept))
+            tree_count = len(kept)
         if len(kept) >= max_points:
             break
 
@@ -1677,9 +1686,9 @@ def run_egsa_region(cfg: dict):
             if every_n > 1 and (k % every_n) != 0:
                 continue
 
-            if min_sep and label_tree is not None and len(label_pts) > 0:
-                d, _ = label_tree.query([x, y], k=1)
-                if d < min_sep:
+            if min_sep and label_pts:
+                lp = np.asarray(label_pts)
+                if np.min(np.hypot(lp[:, 0] - x, lp[:, 1] - y)) < min_sep:
                     continue
 
             j = int(np.argmin(np.abs(x_axis - x)))
@@ -1700,8 +1709,6 @@ def run_egsa_region(cfg: dict):
             )
 
             label_pts.append([x, y])
-            if len(label_pts) == 1 or (len(label_pts) % 50 == 0):
-                label_tree = cKDTree(np.array(label_pts))
 
     add_rain_snow_colorbars(
         ax, img, snow_img,
@@ -2065,9 +2072,9 @@ def run_cyprus():
             if LABEL_EVERY_N > 1 and (k % LABEL_EVERY_N) != 0:
                 continue
 
-            if LABEL_MIN_SEP_M and label_tree is not None and len(label_pts) > 0:
-                d, _ = label_tree.query([x, y], k=1)
-                if d < LABEL_MIN_SEP_M:
+            if LABEL_MIN_SEP_M and label_pts:
+                lp = np.asarray(label_pts)
+                if np.min(np.hypot(lp[:, 0] - x, lp[:, 1] - y)) < LABEL_MIN_SEP_M:
                     continue
 
             j = int(np.argmin(np.abs(x_axis - x)))
@@ -2091,8 +2098,6 @@ def run_cyprus():
             )
 
             label_pts.append([x, y])
-            if len(label_pts) == 1 or (len(label_pts) % 50 == 0):
-                label_tree = cKDTree(np.array(label_pts))
 
     add_rain_snow_colorbars(ax, img, snow_img)
 
