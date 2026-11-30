@@ -206,8 +206,14 @@ CYPRUS_GEOJSON_PATH = os.path.join(BASE_DIR, "cyprus.geojson")
 CYPRUS_ALT_TIF_PATH = os.path.join(BASE_DIR, "cyprus_dsm_90m.tif")
 
 # Common thresholds
-SNOW_T_C = 2.0
+SNOW_T_C = 2.0          # old air-temperature criterion (no longer used for the maps)
 RAIN_THRESH = 0.0
+
+# Precipitation type from wet-bulb temperature (Tw)
+SNOW_TW_C = 0.5         # Tw <= 0.5 °C           -> snow
+SLEET_TW_C = 1.5        # 0.5 < Tw <= 1.5 °C     -> sleet (χιονόνερο)
+                        # Tw > 1.5 °C            -> rain
+RH_FALLBACK = 90.0      # % RH assumed where no humidity station is close enough
 
 # Lapse bounds (degC per meter)
 LAPSE_DEFAULT = -0.0065
@@ -261,6 +267,18 @@ SNOW_OUTLINE_COLOR = "#5a0a8a"   # outline around snowing areas
 SNOW_OUTLINE_WIDTH = 1.4
 SNOW_HATCH = None                # e.g. "...." or "xx" to add hatching; None = off
 
+# Sleet (χιονόνερο) colours: amber/orange ramp, same intensity breaks as rain/snow
+CMAP_SLEET_GREECE_EGSA = ListedColormap(["#fde3b0", "#f8bd5b", "#e8892b", "#b85a0d"])
+CMAP_SLEET_GREECE_EGSA.set_under("#fff1d6")
+CMAP_SLEET_GREECE_EGSA.set_over("#7a3a06")
+CMAP_SLEET_GREECE_EGSA.set_bad("#ffffff")
+
+SLEET_ALPHA = 0.9
+SLEET_OUTLINE_COLOR = "#9a4a08"  # dashed outline around sleet areas
+SLEET_OUTLINE_WIDTH = 1.2
+SLEET_SYMBOL = "❄•"
+SLEET_SYMBOL_COLOR = "#4a2604"
+
 # Cyprus rain colours
 CMAP_CYPRUS = ListedColormap(["#ffffff", "#deebf7", "#9ecae1", "#4292c6", "#08519c"])
 CMAP_CYPRUS.set_under("#ffffff")
@@ -274,6 +292,11 @@ CMAP_SNOW_CYPRUS.set_under("#ffffff")
 CMAP_SNOW_CYPRUS.set_over("#3a0ca3")
 CMAP_SNOW_CYPRUS.set_bad("#ffffff")
 
+CMAP_SLEET_CYPRUS = ListedColormap(["#fff1d6", "#fde3b0", "#f8bd5b", "#e8892b", "#b85a0d"])
+CMAP_SLEET_CYPRUS.set_under("#ffffff")
+CMAP_SLEET_CYPRUS.set_over("#7a3a06")
+CMAP_SLEET_CYPRUS.set_bad("#ffffff")
+
 def plot_rain_snow_layers(
     ax,
     intensity,
@@ -284,23 +307,31 @@ def plot_rain_snow_layers(
     norm,
     alpha=0.7,
     snow_alpha=SNOW_ALPHA,
+    sleet_mask=None,
+    sleet_cmap=None,
+    sleet_alpha=SLEET_ALPHA,
 ):
     """
-    Draws rain and snow as two layers. Returns (rain_image, snow_image) so a
-    separate colourbar can be drawn for each.
+    Draws rain, sleet and snow as separate layers.
+    Returns (rain_image, snow_image, sleet_image); sleet_image is None when
+    no sleet colour map is given.
     """
     intensity_array = np.asarray(intensity, dtype=float)
     valid_intensity = ma.masked_invalid(intensity_array)
+    finite = np.isfinite(intensity_array)
 
-    snow_cells = (
-        np.asarray(snow_mask, dtype=bool)
-        & np.isfinite(intensity_array)
-    )
+    snow_cells = np.asarray(snow_mask, dtype=bool) & finite
 
-    rain_array = ma.masked_where(snow_cells, valid_intensity)
+    if sleet_mask is not None:
+        sleet_cells = np.asarray(sleet_mask, dtype=bool) & finite & ~snow_cells
+    else:
+        sleet_cells = np.zeros_like(snow_cells)
+
+    rain_array = ma.masked_where(snow_cells | sleet_cells, valid_intensity)
     snow_array = ma.masked_where(~snow_cells, valid_intensity)
+    sleet_array = ma.masked_where(~sleet_cells, valid_intensity)
 
-    # Make masked cells transparent so the two layers do not cover each other.
+    # Make masked cells transparent so the layers do not cover each other.
     rain_cmap_display = rain_cmap.copy()
     rain_cmap_display.set_bad((1, 1, 1, 0))
 
@@ -315,6 +346,21 @@ def plot_rain_snow_layers(
         norm=norm,
         alpha=alpha,
     )
+    z0 = rain_image.get_zorder()
+
+    sleet_image = None
+    if sleet_cmap is not None:
+        sleet_cmap_display = sleet_cmap.copy()
+        sleet_cmap_display.set_bad((1, 1, 1, 0))
+        sleet_image = ax.imshow(
+            sleet_array,
+            extent=extent,
+            origin="lower",
+            cmap=sleet_cmap_display,
+            norm=norm,
+            alpha=sleet_alpha,
+            zorder=z0 + 1,
+        )
 
     snow_image = ax.imshow(
         snow_array,
@@ -323,52 +369,68 @@ def plot_rain_snow_layers(
         cmap=snow_cmap_display,
         norm=norm,
         alpha=snow_alpha,
-        zorder=rain_image.get_zorder() + 1,
+        zorder=z0 + 2,
     )
+
+    # Dashed outline around sleet areas
+    if sleet_cells.any():
+        ax.contour(
+            sleet_cells.astype(float), levels=[0.5], colors=SLEET_OUTLINE_COLOR,
+            linewidths=SLEET_OUTLINE_WIDTH, linestyles="--",
+            extent=extent, origin="lower", zorder=z0 + 3,
+        )
 
     # Outline (and optional hatching) around snowing areas
     if snow_cells.any():
         snow_field = snow_cells.astype(float)
-        z = rain_image.get_zorder() + 2
         if SNOW_HATCH:
             ax.contourf(
                 snow_field, levels=[0.5, 1.5], colors="none",
-                hatches=[SNOW_HATCH], extent=extent, origin="lower", zorder=z,
+                hatches=[SNOW_HATCH], extent=extent, origin="lower", zorder=z0 + 3,
             )
         ax.contour(
             snow_field, levels=[0.5], colors=SNOW_OUTLINE_COLOR,
-            linewidths=SNOW_OUTLINE_WIDTH, extent=extent, origin="lower", zorder=z,
+            linewidths=SNOW_OUTLINE_WIDTH, extent=extent, origin="lower", zorder=z0 + 3,
         )
 
-    return rain_image, snow_image
+    return rain_image, snow_image, sleet_image
 
 
 def add_rain_snow_colorbars(ax, rain_img, snow_img, boundaries=None,
-                            ticks=None, ticklabels=None, extend="neither"):
+                            ticks=None, ticklabels=None, extend="neither",
+                            sleet_img=None):
     """
-    Two adjacent colourbars (Βροχή | Χιόνι) sharing the same intensity breaks.
+    Adjacent colourbars (Βροχή | Χιονόνερο | Χιόνι) sharing the same intensity breaks.
     """
     divider = make_axes_locatable(ax)
     cax_rain = divider.append_axes("right", size="3%", pad=0.1)
-    cax_snow = divider.append_axes("right", size="3%", pad=0.25)
+    cax_sleet = None
+    if sleet_img is not None:
+        cax_sleet = divider.append_axes("right", size="3%", pad=0.3)
+    cax_snow = divider.append_axes("right", size="3%", pad=0.3)
 
     kw = {"extend": extend}
     if boundaries is not None:
         kw["boundaries"] = boundaries
 
     cb_rain = plt.colorbar(rain_img, cax=cax_rain, **kw)
+    cb_sleet = plt.colorbar(sleet_img, cax=cax_sleet, **kw) if cax_sleet is not None else None
     cb_snow = plt.colorbar(snow_img, cax=cax_snow, **kw)
 
-    for cb in (cb_rain, cb_snow):
-        if ticks is not None:
+    for cb in (cb_rain, cb_sleet, cb_snow):
+        if cb is not None and ticks is not None:
             cb.set_ticks(ticks)
     if ticks is not None and ticklabels is not None:
         cb_snow.set_ticklabels(ticklabels)
     cb_rain.ax.tick_params(labelright=False)
+    if cb_sleet is not None:
+        cb_sleet.ax.tick_params(labelright=False)
 
     cax_rain.set_title("Βροχή", fontsize=7, pad=4)
+    if cax_sleet is not None:
+        cax_sleet.set_title("Χιονόνερο", fontsize=7, pad=4)
     cax_snow.set_title("Χιόνι", fontsize=7, pad=4)
-    cb_snow.set_label("Ραγδαιότητα υετού / χιονιού (mm/h)", fontsize=12)
+    cb_snow.set_label("Ραγδαιότητα υετού (mm/h)", fontsize=12)
     return cb_rain, cb_snow
 
 # =============================================================================
@@ -690,6 +752,79 @@ def fit_global_lapse_rate(tnow_c: np.ndarray, alt_m: np.ndarray) -> float:
     if not (LAPSE_MIN <= b <= LAPSE_MAX):
         return LAPSE_DEFAULT
     return float(b)
+
+
+# =============================================================================
+# NUMERICS: WET-BULB TEMPERATURE AND PRECIPITATION TYPE
+# =============================================================================
+def wet_bulb_stull(t_c, rh_pct):
+    """
+    Wet-bulb temperature (°C) from air temperature (°C) and relative humidity (%),
+    Stull (2011), J. Appl. Meteor. Climatol. 50, 2267-2269. Valid roughly for
+    RH 5-99 % and T -20..50 °C at near sea-level pressure.
+    """
+    t = np.asarray(t_c, dtype=float)
+    rh = np.clip(np.asarray(rh_pct, dtype=float), 5.0, 100.0)
+    tw = (
+        t * np.arctan(0.151977 * np.sqrt(rh + 8.313659))
+        + np.arctan(t + rh)
+        - np.arctan(rh - 1.676331)
+        + 0.00391838 * rh ** 1.5 * np.arctan(0.023101 * rh)
+        - 4.686035
+    )
+    # Wet-bulb can never exceed air temperature
+    return np.minimum(tw, t)
+
+
+def classify_precip_type(intensity, t_grid, rh_grid, base_mask):
+    """
+    Returns (snow_mask, sleet_mask, tw_grid) using wet-bulb thresholds:
+      snow  : Tw <= SNOW_TW_C
+      sleet : SNOW_TW_C < Tw <= SLEET_TW_C
+      rain  : everything else that is precipitating
+    """
+    rh = np.where(np.isfinite(rh_grid), rh_grid, RH_FALLBACK)
+    tw = wet_bulb_stull(t_grid, rh)
+
+    precip = (
+        np.asarray(base_mask, dtype=bool) &
+        np.isfinite(intensity) &
+        np.isfinite(tw) &
+        (np.nan_to_num(intensity, nan=-1.0) > RAIN_THRESH)
+    )
+    snow = precip & (tw <= SNOW_TW_C)
+    sleet = precip & (tw > SNOW_TW_C) & (tw <= SLEET_TW_C)
+    return snow, sleet, tw
+
+
+def snow_level_m(tw_grid, cell_alt_m, lapse):
+    """
+    Altitude (m) at which Tw drops to SNOW_TW_C, assuming Tw changes with height
+    at the local temperature lapse rate (°C/m, negative).
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z = np.asarray(cell_alt_m, dtype=float) + (SNOW_TW_C - np.asarray(tw_grid, dtype=float)) / lapse
+    z = np.where(np.isfinite(z), z, np.nan)
+    return np.clip(z, ISO_ALT_MIN_M, ISO_ALT_MAX_M)
+
+
+def draw_sleet_symbols(ax, grid_x, grid_y, sleet_mask, min_sep, max_points,
+                       seed, fontsize, stroke_w):
+    sx, sy = downsample_mask_points(
+        grid_x, grid_y, sleet_mask,
+        max_points=max_points, min_sep=min_sep, seed=seed
+    )
+    for x, y in zip(sx, sy):
+        ax.text(
+            x, y, SLEET_SYMBOL,
+            ha="center", va="center",
+            fontsize=fontsize * 0.85,
+            color=SLEET_SYMBOL_COLOR,
+            zorder=6,
+            path_effects=[pe.withStroke(linewidth=stroke_w, foreground="white")]
+        )
+    print(f"❄• Sleet symbols placed at {len(sx)} point(s).")
+    return len(sx)
 
 
 # =============================================================================
@@ -1063,6 +1198,12 @@ def load_and_clean_feed(text: str, cache_txt: str = "", lon_min=None, lon_max=No
     else:
         df["TNow"] = np.nan
 
+    if "RHNow" in df.columns:
+        df["RHNow"] = pd.to_numeric(df["RHNow"], errors="coerce")
+        df.loc[(df["RHNow"] < 1) | (df["RHNow"] > 100), "RHNow"] = np.nan
+    else:
+        df["RHNow"] = np.nan
+
     df["Datetime"] = pd.to_datetime(df["Datetime"], errors="coerce")
     dt = df["Datetime"]
     try:
@@ -1266,18 +1407,20 @@ def run_greece():
       grid_n=GRID_N
     )
 
-    snow_mask = (
-        final_mask &
-        np.isfinite(masked_intensity) &
-        np.isfinite(grid_tnow) &
-        (masked_intensity > RAIN_THRESH) &
-        (grid_tnow <= SNOW_T_C)
+    # humidity grid -> wet-bulb temperature -> rain / sleet / snow
+    rh_st = df["RHNow"].values.astype(float)
+    grid_rh = idw_any_neighbor(
+        temp_lons, temp_lats, rh_st, grid_x, grid_y,
+        power=IDW_POWER, max_distance=MAX_DISTANCE_DEG, k=IDW_K
     )
+    snow_mask, sleet_mask, grid_tw = classify_precip_type(
+        masked_intensity, grid_tnow, grid_rh, final_mask
+    )
+    print(f"🌨️ cells: snow={int(snow_mask.sum())}, sleet={int(sleet_mask.sum())}")
 
     with np.errstate(divide="ignore", invalid="ignore"):
-        iso_alt_m = (SNOW_T_C - grid_a) / grid_b
-    iso_alt_m = np.where(np.isfinite(iso_alt_m), iso_alt_m, np.nan)
-    iso_alt_m = np.clip(iso_alt_m, ISO_ALT_MIN_M, ISO_ALT_MAX_M)
+        cell_alt_m = (grid_tnow - grid_a) / grid_b
+    iso_alt_m = snow_level_m(grid_tw, cell_alt_m, grid_b)
 
     # outputs
     ts = athens_now.strftime("%Y-%m-%d-%H-%M")
@@ -1290,13 +1433,15 @@ def run_greece():
     # plot
     fig, ax = plt.subplots(figsize=(10, 10), dpi=300)
 
-    img, snow_img = plot_rain_snow_layers(
+    img, snow_img, sleet_img = plot_rain_snow_layers(
         ax=ax,
         intensity=masked_intensity,
         snow_mask=snow_mask,
+        sleet_mask=sleet_mask,
         extent=(GRID_LON_MIN, GRID_LON_MAX, GRID_LAT_MIN, GRID_LAT_MAX),
         rain_cmap=CMAP_GREECE_EGSA,
         snow_cmap=CMAP_SNOW_GREECE_EGSA,
+        sleet_cmap=CMAP_SLEET_GREECE_EGSA,
         norm=NORM_GREECE_EGSA,
         alpha=0.7,
     )
@@ -1329,6 +1474,9 @@ def run_greece():
 
 
 
+    draw_sleet_symbols(ax, grid_x, grid_y, sleet_mask, MIN_SEP_DEG,
+                       MAX_SNOWFLAKES, SNOW_SEED + 1, SNOW_FONTSIZE, SNOW_STROKE_W)
+
     # labels
     if len(sx) > 0:
         x_axis = grid_x[0, :]
@@ -1356,7 +1504,7 @@ def run_greece():
             )
 
     add_rain_snow_colorbars(
-        ax, img, snow_img,
+        ax, img, snow_img, sleet_img=sleet_img,
         boundaries=BOUNDS_GREECE_EGSA,
         ticks=[2, 6, 36, 100],
         ticklabels=["2", "6", "36", "100"],
@@ -1370,7 +1518,7 @@ def run_greece():
 
     timestamp_text = athens_now.strftime("%Y-%m-%d %H:%M") + f" {athens_abbrev(athens_now)}"
     left_text = f"Δημιουργήθηκε για το {BRAND_NAME}\n{timestamp_text}\nμε δεδομένα έως και {data_until_str}"
-    right_text = f"v4.0-local\nΧιονόπτωση ≤ {SNOW_T_C:.1f}°C\nΣυνολ. βαροβαθμιδα: {b_global*1000:.2f} °C/km"
+    right_text = f"v4.0-local\nΧιόνι: Tw ≤ {SNOW_TW_C:.1f}°C · Χιονόνερο: Tw ≤ {SLEET_TW_C:.1f}°C\nΣυνολ. βαροβαθμιδα: {b_global*1000:.2f} °C/km"
   
     ax.text(
         0.01, 0.01, left_text,
@@ -1582,18 +1730,23 @@ def run_egsa_region(cfg: dict):
         grid_n=GRID_N
     )
 
-    snow_mask = (
-        final_mask &
-        np.isfinite(masked_intensity) &
-        np.isfinite(grid_tnow) &
-        (masked_intensity > RAIN_THRESH) &
-        (grid_tnow <= SNOW_T_C)
+    # humidity grid -> wet-bulb temperature -> rain / sleet / snow
+    rh_st = df["RHNow"].values.astype(float)
+    grid_rh = idw_any_neighbor(
+        temp_x, temp_y, rh_st,
+        grid_x_m, grid_y_m,
+        power=float(cfg["idw"]["power"]),
+        max_distance=float(cfg["idw"]["max_distance_m"]),
+        k=int(cfg["idw"]["k"])
     )
+    snow_mask, sleet_mask, grid_tw = classify_precip_type(
+        masked_intensity, grid_tnow, grid_rh, final_mask
+    )
+    print(f"🌨️ cells: snow={int(snow_mask.sum())}, sleet={int(sleet_mask.sum())}")
 
     with np.errstate(divide="ignore", invalid="ignore"):
-        iso_alt_m = (SNOW_T_C - grid_a) / grid_b
-    iso_alt_m = np.where(np.isfinite(iso_alt_m), iso_alt_m, np.nan)
-    iso_alt_m = np.clip(iso_alt_m, ISO_ALT_MIN_M, ISO_ALT_MAX_M)
+        cell_alt_m = (grid_tnow - grid_a) / grid_b
+    iso_alt_m = snow_level_m(grid_tw, cell_alt_m, grid_b)
 
     # output
     ts = athens_now.strftime("%Y-%m-%d-%H-%M")
@@ -1604,13 +1757,15 @@ def run_egsa_region(cfg: dict):
 
     # plot
     fig, ax = plt.subplots(figsize=(10, 10), dpi=300)
-    img, snow_img = plot_rain_snow_layers(
+    img, snow_img, sleet_img = plot_rain_snow_layers(
         ax=ax,
         intensity=masked_intensity,
         snow_mask=snow_mask,
+        sleet_mask=sleet_mask,
         extent=(x_min, x_max, y_min, y_max),
         rain_cmap=CMAP_GREECE_EGSA,
         snow_cmap=CMAP_SNOW_GREECE_EGSA,
+        sleet_cmap=CMAP_SLEET_GREECE_EGSA,
         norm=NORM_GREECE_EGSA,
         alpha=0.7,
     )
@@ -1668,6 +1823,15 @@ def run_egsa_region(cfg: dict):
 
 
 
+    draw_sleet_symbols(
+        ax, grid_x_m, grid_y_m, sleet_mask,
+        float(snow_cfg.get("min_sep_m", 4500.0)),
+        int(snow_cfg.get("max_snowflakes", DEFAULT_MAX_SNOWFLAKES)),
+        int(snow_cfg.get("seed", DEFAULT_SNOW_SEED)) + 1,
+        float(snow_cfg.get("fontsize", DEFAULT_SNOW_FONTSIZE)),
+        float(snow_cfg.get("stroke_w", DEFAULT_SNOW_STROKE_W))
+    )
+
     # labels with crowd-control
     lab_cfg = cfg["labels"]
     if len(sx) > 0:
@@ -1711,7 +1875,7 @@ def run_egsa_region(cfg: dict):
             label_pts.append([x, y])
 
     add_rain_snow_colorbars(
-        ax, img, snow_img,
+        ax, img, snow_img, sleet_img=sleet_img,
         boundaries=BOUNDS_GREECE_EGSA,
         ticks=[2, 6, 36, 100],
         ticklabels=["2", "6", "36", "100"],
@@ -1723,7 +1887,7 @@ def run_egsa_region(cfg: dict):
 
     timestamp_text = athens_now.strftime("%Y-%m-%d %H:%M") + f" {athens_abbrev(athens_now)}"
     left_text = f"Δημιουργήθηκε για το {BRAND_NAME}\n{timestamp_text}\nμε δεδομένα έως και {fmt_data_until(df['Datetime'].max())}"
-    right_text = f"{cfg.get('footer_version','v4.x-egsa2100')}\nΧιονόπτωση ≤ {SNOW_T_C:.1f}°C\nΣυνολ. βαροβαθμιδα: {b_global*1000:.2f} °C/km"
+    right_text = f"{cfg.get('footer_version','v4.x-egsa2100')}\nΧιόνι: Tw ≤ {SNOW_TW_C:.1f}°C · Χιονόνερο: Tw ≤ {SLEET_TW_C:.1f}°C\nΣυνολ. βαροβαθμιδα: {b_global*1000:.2f} °C/km"
   
     ax.text(
         0.01, 0.01, left_text,
@@ -1977,18 +2141,22 @@ def run_cyprus():
     ok_grid = np.isfinite(grid_t0) & np.isfinite(grid_alt)
     grid_tnow_adj[ok_grid] = grid_t0[ok_grid] + lapse * grid_alt[ok_grid]
 
-    snow_mask = (
-        final_mask &
-        np.isfinite(masked_intensity) &
-        np.isfinite(grid_tnow_adj) &
-        (masked_intensity > RAIN_THRESH) &
-        (grid_tnow_adj <= SNOW_T_C)
+    # humidity grid -> wet-bulb temperature -> rain / sleet / snow
+    rh_st = df["RHNow"].values.astype(float)
+    grid_rh = idw_any_neighbor(
+        temp_easts, temp_norths, rh_st,
+        grid_E, grid_N,
+        power=IDW_POWER,
+        max_distance=MAX_DISTANCE_M,
+        k=IDW_K
     )
+    snow_mask, sleet_mask, grid_tw = classify_precip_type(
+        masked_intensity, grid_tnow_adj, grid_rh, final_mask
+    )
+    print(f"🌨️ cells: snow={int(snow_mask.sum())}, sleet={int(sleet_mask.sum())}")
 
-    with np.errstate(divide="ignore", invalid="ignore"):
-        iso_alt_m = (SNOW_T_C - grid_t0) / lapse
-    iso_alt_m = np.where(final_mask & np.isfinite(iso_alt_m), iso_alt_m, np.nan)
-    iso_alt_m = np.clip(iso_alt_m, ISO_ALT_MIN_M, ISO_ALT_MAX_M)
+    iso_alt_m = snow_level_m(grid_tw, grid_alt, lapse)
+    iso_alt_m = np.where(final_mask, iso_alt_m, np.nan)
 
     # output names
     ts = athens_now.strftime("%Y-%m-%d-%H-%M")
@@ -2021,13 +2189,15 @@ def run_cyprus():
     ax.set_ylabel("Latitude", fontsize=11)
     ax.grid(True, linewidth=0.3, alpha=0.5)
 
-    img, snow_img = plot_rain_snow_layers(
+    img, snow_img, sleet_img = plot_rain_snow_layers(
         ax=ax,
         intensity=masked_intensity,
         snow_mask=snow_mask,
+        sleet_mask=sleet_mask,
         extent=(E_MIN, E_MAX, N_MIN, N_MAX),
         rain_cmap=CMAP_CYPRUS,
         snow_cmap=CMAP_SNOW_CYPRUS,
+        sleet_cmap=CMAP_SLEET_CYPRUS,
         norm=NORM_CYPRUS,
         alpha=0.7,
     )
@@ -2059,6 +2229,9 @@ def run_cyprus():
         print(f"❄ Snow flags placed at {len(sx)} point(s).")
     else:
         print("❄ No snow grid points found with current thresholds.")
+
+    draw_sleet_symbols(ax, grid_E, grid_N, sleet_mask, MIN_SEP_M,
+                       MAX_SNOWFLAKES, SNOW_SEED + 1, SNOW_FONTSIZE, SNOW_STROKE_W)
 
     # snowline altitude labels
     if len(sx) > 0:
@@ -2099,7 +2272,7 @@ def run_cyprus():
 
             label_pts.append([x, y])
 
-    add_rain_snow_colorbars(ax, img, snow_img)
+    add_rain_snow_colorbars(ax, img, snow_img, sleet_img=sleet_img)
 
     ax.set_title("Υπολογ. τελευταία διαθέσιμη ραγδαιότητα υετού", fontsize=14, pad=10, loc="center")
     ax.tick_params(axis="both", which="major", labelsize=10, pad=2)
@@ -2116,7 +2289,7 @@ def run_cyprus():
         bbox=transparent_bbox(pad=0.3, rounded=True)
     )
 
-    lapse_text = f"Lapse: {lapse*1000:.2f} °C/km | Snow labels: T≤{SNOW_T_C:.1f}°C"
+    lapse_text = f"Lapse: {lapse*1000:.2f} °C/km | Χιόνι: Tw≤{SNOW_TW_C:.1f}°C · Χιονόνερο: Tw≤{SLEET_TW_C:.1f}°C"
     ax.text(
         0.99, 0.01, lapse_text,
         transform=ax.transAxes,
