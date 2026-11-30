@@ -1127,14 +1127,17 @@ def run_greece():
     TIME_WINDOW_MIN = 45
 
     # snowflake thinning in degrees
-    MIN_SEP_DEG = 0.04
+    # ~0.15° ≈ 20 px at 300 dpi: flakes no longer stack into a solid block,
+    # so the pink snow fill and its outline stay visible between them.
+    MIN_SEP_DEG = 0.15
     MAX_SNOWFLAKES = DEFAULT_MAX_SNOWFLAKES
     SNOW_SEED = DEFAULT_SNOW_SEED
     SNOW_FONTSIZE = DEFAULT_SNOW_FONTSIZE
     SNOW_STROKE_W = DEFAULT_SNOW_STROKE_W
 
     # label density
-    LABEL_EVERY_N = 25
+    LABEL_EVERY_N = 1          # fewer flakes now, so consider every one...
+    LABEL_MIN_SEP_DEG = 0.35   # ...but keep labels at least this far apart
     LABEL_FONTSIZE = 6
     LABEL_Y_OFFSET_DEG = 0.03
 
@@ -1321,8 +1324,11 @@ def run_greece():
     if len(sx) > 0:
         x_axis = grid_x[0, :]
         y_axis = grid_y[:, 0]
+        label_pts = []
         for k, (x, y) in enumerate(zip(sx, sy)):
             if LABEL_EVERY_N > 1 and (k % LABEL_EVERY_N) != 0:
+                continue
+            if label_pts and np.min(np.hypot(*(np.array(label_pts) - [x, y]).T)) < LABEL_MIN_SEP_DEG:
                 continue
             j = int(np.argmin(np.abs(x_axis - x)))
             i = int(np.argmin(np.abs(y_axis - y)))
@@ -1330,6 +1336,7 @@ def run_greece():
             if not np.isfinite(z):
                 continue
             z_round = int(round(z / ISO_ALT_ROUND_M) * ISO_ALT_ROUND_M)
+            label_pts.append([x, y])
             ax.text(
                 x, y - LABEL_Y_OFFSET_DEG,
                 f"{z_round}m+",
@@ -2158,7 +2165,7 @@ EGSA_REGIONS = {
         },
         "labels": {
             "every_n": 10,
-            "min_sep_m": 12_000,
+            "min_sep_m": 18_000,
             "y_offset_m": 3_000,
             "fontsize": 6,
         },
@@ -2187,7 +2194,7 @@ EGSA_REGIONS = {
         },
         "labels": {
             "every_n": 10,
-            "min_sep_m": 12_000,
+            "min_sep_m": 18_000,
             "y_offset_m": 3_000,
             "fontsize": 6,
         },
@@ -2216,7 +2223,7 @@ EGSA_REGIONS = {
         },
         "labels": {
             "every_n": 10,
-            "min_sep_m": 12_000,
+            "min_sep_m": 18_000,
             "y_offset_m": 3_000,
             "fontsize": 6,
         },
@@ -2246,7 +2253,7 @@ EGSA_REGIONS = {
         },
         "labels": {
             "every_n": 10,
-            "min_sep_m": 12_000,
+            "min_sep_m": 18_000,
             "y_offset_m": 3_000,
             "fontsize": 6,
         },
@@ -2276,7 +2283,7 @@ EGSA_REGIONS = {
         },
         "labels": {
             "every_n": 10,
-            "min_sep_m": 12_000,
+            "min_sep_m": 18_000,
             "y_offset_m": 3_000,
             "fontsize": 6,
         },
