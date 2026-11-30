@@ -2169,7 +2169,7 @@ EGSA_REGIONS = {
             "seed": 123,
         },
         "labels": {
-            "every_n": 10,
+            "every_n": 3,
             "min_sep_m": 18_000,
             "y_offset_m": 3_000,
             "fontsize": 6,
@@ -2198,7 +2198,7 @@ EGSA_REGIONS = {
             "seed": 123,
         },
         "labels": {
-            "every_n": 10,
+            "every_n": 3,
             "min_sep_m": 18_000,
             "y_offset_m": 3_000,
             "fontsize": 6,
@@ -2227,7 +2227,7 @@ EGSA_REGIONS = {
             "seed": 123,
         },
         "labels": {
-            "every_n": 10,
+            "every_n": 3,
             "min_sep_m": 18_000,
             "y_offset_m": 3_000,
             "fontsize": 6,
@@ -2257,7 +2257,7 @@ EGSA_REGIONS = {
             "seed": 123,
         },
         "labels": {
-            "every_n": 10,
+            "every_n": 3,
             "min_sep_m": 18_000,
             "y_offset_m": 3_000,
             "fontsize": 6,
@@ -2287,7 +2287,7 @@ EGSA_REGIONS = {
             "seed": 123,
         },
         "labels": {
-            "every_n": 10,
+            "every_n": 3,
             "min_sep_m": 18_000,
             "y_offset_m": 3_000,
             "fontsize": 6,
