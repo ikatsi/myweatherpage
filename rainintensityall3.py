@@ -2301,25 +2301,40 @@ EGSA_REGIONS = {
 # MAIN CLI
 # =============================================================================
 def main():
+    egsa_keys = ["attica", "crete", "negreece", "nwgreece", "swgreece"]
+
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--region",
         default="all",
-        choices=["all", "greece", "attica", "cyprus"],
-        help="Which region to run. This version supports Greece, Attica and Cyprus only."
+        choices=["all", "greece"] + egsa_keys + ["cyprus"],
+        help="Which region to run (default: all)."
     )
     args = parser.parse_args()
 
-    if args.region in ("all", "greece"):
-        run_greece()
+    failed = []
 
-    if args.region in ("all", "attica"):
-        run_egsa_region(EGSA_REGIONS["attica"])
+    def safe_run(label, fn, *fn_args):
+        # One region failing must not stop the others from being produced/uploaded.
+        try:
+            fn(*fn_args)
+        except Exception as e:
+            failed.append(label)
+            print(f"❌ {label} failed: {type(e).__name__}: {e}")
+
+    if args.region in ("all", "greece"):
+        safe_run("greece", run_greece)
+
+    for key in egsa_keys:
+        if args.region in ("all", key):
+            safe_run(key, run_egsa_region, EGSA_REGIONS[key])
 
     if args.region in ("all", "cyprus"):
-        run_cyprus()
+        safe_run("cyprus", run_cyprus)
 
-
+    if failed:
+        # Still exit non-zero so the GitHub Actions run shows as failed.
+        sys.exit("Regions failed: " + ", ".join(failed))
 
 # Shared inputs are scoped to this Python process, never a cross-run stale cache.
 _SHARED_FEED = None
