@@ -1555,7 +1555,7 @@ def run_greece():
 
     # FTP
     try:
-        ftp_publish_map((out_png, out_latest), prefix, latest_name, 216)
+        ftp_publish_map((out_png, out_latest), prefix, latest_name, 48)
     except Exception as e:
         print(f"⚠️ FTP upload/prune failed: {e}")
 
@@ -2316,7 +2316,7 @@ def run_cyprus():
 
     # FTP (optional). Cyprus prune pattern differs, so keep it separate:
     try:
-        ftp_publish_map((out_png, out_latest), prefix, latest_name, 144)
+        ftp_publish_map((out_png, out_latest), prefix, latest_name, 48)
     except Exception as e:
         print(f"⚠️ FTP upload/prune failed: {e}")
 
@@ -2330,7 +2330,7 @@ EGSA_REGIONS = {
         "bbox": (22.7, 25.0, 37.5, 38.7),
         "prefix": "rain_intensity_attica_",
         "latest_name": "latestattica.png",
-        "remote_keep": 216,
+        "remote_keep": 48,
         "time_window_min": 45,
         "grid_n": 300,
         "idw": {
@@ -2359,7 +2359,7 @@ EGSA_REGIONS = {
         "bbox": (23.37, 26.4, 34.7, 35.78),
         "prefix": "rain_intensity_crete_",
         "latest_name": "latestcrete.png",
-        "remote_keep": 216,
+        "remote_keep": 48,
         "time_window_min": 45,
         "grid_n": 300,
         "idw": {
@@ -2388,7 +2388,7 @@ EGSA_REGIONS = {
         "bbox": (22.84, 26.6, 39.7, 41.8),
         "prefix": "rain_intensity_negreece_",
         "latest_name": "latestnegreece.png",
-        "remote_keep": 216,
+        "remote_keep": 48,
         "time_window_min": 45,
         "grid_n": 300,
         "idw": {
@@ -2418,7 +2418,7 @@ EGSA_REGIONS = {
         "bbox": (21.06, 23.6, 36.0, 38.45),
         "prefix": "rain_intensity_swgreece_",
         "latest_name": "latestswgreece.png",
-        "remote_keep": 216,
+        "remote_keep": 48,
         "time_window_min": 45,
         "grid_n": 300,
         "idw": {
@@ -2448,7 +2448,7 @@ EGSA_REGIONS = {
         "bbox": (19.36, 21.71, 38.76, 40.55),
         "prefix": "rain_intensity_nwgreece_",
         "latest_name": "latestnwgreece.png",
-        "remote_keep": 216,
+        "remote_keep": 48,
         "time_window_min": 45,
         "grid_n": 300,
         "idw": {
@@ -2478,7 +2478,7 @@ EGSA_REGIONS = {
         "bbox": (21.0, 24.0, 38.9, 40.2),
         "prefix": "rain_intensity_thessaly_",
         "latest_name": "latestthessaly.png",
-        "remote_keep": 216,
+        "remote_keep": 48,
         "time_window_min": 45,
         "grid_n": 300,
         "idw": {
@@ -2508,7 +2508,7 @@ EGSA_REGIONS = {
         "bbox": (20.72, 23.46, 39.8, 41.36),
         "prefix": "rain_intensity_wcmacedonia_",
         "latest_name": "latestwcmacedonia.png",
-        "remote_keep": 216,
+        "remote_keep": 48,
         "time_window_min": 45,
         "grid_n": 300,
         "idw": {
