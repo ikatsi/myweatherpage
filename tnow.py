@@ -150,7 +150,7 @@ MK_LAT_MIN, MK_LAT_MAX = 39.8, 41.36
 MK_N = 300
 
 # --- SW Greece bbox (EGSA approach like Attica/Crete/NE/NW Greece) ---
-SW_LON_MIN, SW_LON_MAX = 20.25, 23.78
+SW_LON_MIN, SW_LON_MAX = 21.06, 23.6
 SW_LAT_MIN, SW_LAT_MAX = 36.0, 38.45
 SW_N = 300
 
@@ -2280,7 +2280,7 @@ def make_tnow_swgreece_egsa(df, greece_gdf_wgs, dem_path, athens_now):
     cbar.set_ticks([-25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 45])
     cbar.set_label("Θερμοκρασία (°C)", fontsize=12)
 
-    ax.set_title("Τρέχουσα θερμοκρασία ΝΔ Ελλάδας (προσαρμογή υψομέτρου)", fontsize=16, pad=10)
+    ax.set_title("Τρέχουσα θερμοκρασία Πελοποννήσου (προσαρμογή υψομέτρου)", fontsize=16, pad=10)
 
     ax.text(
         0.01, 0.01, stamp_text(athens_now),
