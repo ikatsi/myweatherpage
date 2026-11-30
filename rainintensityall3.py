@@ -245,11 +245,19 @@ CMAP_GREECE_EGSA.set_bad("#ffffff")
 BOUNDS_GREECE_EGSA = [0.1, 2, 6, 36, 100]
 NORM_GREECE_EGSA = BoundaryNorm(boundaries=BOUNDS_GREECE_EGSA, ncolors=CMAP_GREECE_EGSA.N)
 
-# Snow colours use the same intensity breaks as rain
-CMAP_SNOW_GREECE_EGSA = ListedColormap(["#bcbddc", "#9e9ac8", "#756bb1", "#54278f"])
+# Snow colours use the same intensity breaks as rain.
+# Magenta/violet ramp: a clearly different hue from the blue rain ramp,
+# and darker/more saturated at every step, so even light snow stands out.
+CMAP_SNOW_GREECE_EGSA = ListedColormap(["#f4a6dd", "#e05cc4", "#b5179e", "#7209b7"])
 CMAP_SNOW_GREECE_EGSA.set_under("#ffffff")
-CMAP_SNOW_GREECE_EGSA.set_over("#3f007d")
+CMAP_SNOW_GREECE_EGSA.set_over("#3a0ca3")
 CMAP_SNOW_GREECE_EGSA.set_bad("#ffffff")
+
+# Snow visibility controls
+SNOW_ALPHA = 0.9                 # rain stays at 0.7; snow drawn more opaque
+SNOW_OUTLINE_COLOR = "#5a0a8a"   # outline around snowing areas
+SNOW_OUTLINE_WIDTH = 1.4
+SNOW_HATCH = None                # e.g. "...." or "xx" to add hatching; None = off
 
 # Cyprus rain colours
 CMAP_CYPRUS = ListedColormap(["#ffffff", "#deebf7", "#9ecae1", "#4292c6", "#08519c"])
@@ -259,9 +267,9 @@ CMAP_CYPRUS.set_bad("#ffffff")
 BOUNDS_CYPRUS = [0.0, 0.2, 2, 6, 40, 100]
 NORM_CYPRUS = BoundaryNorm(boundaries=BOUNDS_CYPRUS, ncolors=CMAP_CYPRUS.N)
 
-CMAP_SNOW_CYPRUS = ListedColormap(["#dadaeb", "#bcbddc", "#9e9ac8", "#756bb1", "#54278f"])
+CMAP_SNOW_CYPRUS = ListedColormap(["#fbd3ef", "#f4a6dd", "#e05cc4", "#b5179e", "#7209b7"])
 CMAP_SNOW_CYPRUS.set_under("#ffffff")
-CMAP_SNOW_CYPRUS.set_over("#3f007d")
+CMAP_SNOW_CYPRUS.set_over("#3a0ca3")
 CMAP_SNOW_CYPRUS.set_bad("#ffffff")
 
 def plot_rain_snow_layers(
@@ -273,7 +281,12 @@ def plot_rain_snow_layers(
     snow_cmap,
     norm,
     alpha=0.7,
+    snow_alpha=SNOW_ALPHA,
 ):
+    """
+    Draws rain and snow as two layers. Returns (rain_image, snow_image) so a
+    separate colourbar can be drawn for each.
+    """
     intensity_array = np.asarray(intensity, dtype=float)
     valid_intensity = ma.masked_invalid(intensity_array)
 
@@ -301,17 +314,60 @@ def plot_rain_snow_layers(
         alpha=alpha,
     )
 
-    ax.imshow(
+    snow_image = ax.imshow(
         snow_array,
         extent=extent,
         origin="lower",
         cmap=snow_cmap_display,
         norm=norm,
-        alpha=alpha,
+        alpha=snow_alpha,
         zorder=rain_image.get_zorder() + 1,
     )
 
-    return rain_image
+    # Outline (and optional hatching) around snowing areas
+    if snow_cells.any():
+        snow_field = snow_cells.astype(float)
+        z = rain_image.get_zorder() + 2
+        if SNOW_HATCH:
+            ax.contourf(
+                snow_field, levels=[0.5, 1.5], colors="none",
+                hatches=[SNOW_HATCH], extent=extent, origin="lower", zorder=z,
+            )
+        ax.contour(
+            snow_field, levels=[0.5], colors=SNOW_OUTLINE_COLOR,
+            linewidths=SNOW_OUTLINE_WIDTH, extent=extent, origin="lower", zorder=z,
+        )
+
+    return rain_image, snow_image
+
+
+def add_rain_snow_colorbars(ax, rain_img, snow_img, boundaries=None,
+                            ticks=None, ticklabels=None, extend="neither"):
+    """
+    Two adjacent colourbars (Βροχή | Χιόνι) sharing the same intensity breaks.
+    """
+    divider = make_axes_locatable(ax)
+    cax_rain = divider.append_axes("right", size="3%", pad=0.1)
+    cax_snow = divider.append_axes("right", size="3%", pad=0.25)
+
+    kw = {"extend": extend}
+    if boundaries is not None:
+        kw["boundaries"] = boundaries
+
+    cb_rain = plt.colorbar(rain_img, cax=cax_rain, **kw)
+    cb_snow = plt.colorbar(snow_img, cax=cax_snow, **kw)
+
+    for cb in (cb_rain, cb_snow):
+        if ticks is not None:
+            cb.set_ticks(ticks)
+    if ticks is not None and ticklabels is not None:
+        cb_snow.set_ticklabels(ticklabels)
+    cb_rain.ax.tick_params(labelright=False)
+
+    cax_rain.set_title("Βροχή", fontsize=7, pad=4)
+    cax_snow.set_title("Χιόνι", fontsize=7, pad=4)
+    cb_snow.set_label("Ραγδαιότητα υετού / χιονιού (mm/h)", fontsize=12)
+    return cb_rain, cb_snow
 
 # =============================================================================
 # ENCRYPTED ASSET HELPERS (Greece + EGSA only)
@@ -1222,7 +1278,7 @@ def run_greece():
     # plot
     fig, ax = plt.subplots(figsize=(10, 10), dpi=300)
 
-    img = plot_rain_snow_layers(
+    img, snow_img = plot_rain_snow_layers(
         ax=ax,
         intensity=masked_intensity,
         snow_mask=snow_mask,
@@ -1283,12 +1339,13 @@ def run_greece():
                 path_effects=[pe.withStroke(linewidth=1.2, foreground="white")]
             )
 
-    divider = make_axes_locatable(ax)
-    cax = divider.append_axes("right", size="3%", pad=0.1)
-    cbar = plt.colorbar(img, cax=cax, boundaries=BOUNDS_GREECE_EGSA, extend="both")
-    cbar.set_ticks([2, 6, 36, 100])
-    cbar.set_ticklabels(["2", "6", "36", "100"])
-    cbar.set_label("Ραγδαιότητα υετού / χιονιού (mm/h)", fontsize=12)
+    add_rain_snow_colorbars(
+        ax, img, snow_img,
+        boundaries=BOUNDS_GREECE_EGSA,
+        ticks=[2, 6, 36, 100],
+        ticklabels=["2", "6", "36", "100"],
+        extend="both",
+    )
 
     ax.set_title("Υπολογ. τελευταία διαθέσιμη ραγδαιότητα υετού", fontsize=14, pad=10, loc="center")
     ax.set_xlabel("Γεωγρ. μήκος", fontsize=12)
@@ -1531,7 +1588,7 @@ def run_egsa_region(cfg: dict):
 
     # plot
     fig, ax = plt.subplots(figsize=(10, 10), dpi=300)
-    img = plot_rain_snow_layers(
+    img, snow_img = plot_rain_snow_layers(
         ax=ax,
         intensity=masked_intensity,
         snow_mask=snow_mask,
@@ -1639,12 +1696,13 @@ def run_egsa_region(cfg: dict):
             if len(label_pts) == 1 or (len(label_pts) % 50 == 0):
                 label_tree = cKDTree(np.array(label_pts))
 
-    divider = make_axes_locatable(ax)
-    cax = divider.append_axes("right", size="3%", pad=0.1)
-    cbar = plt.colorbar(img, cax=cax, boundaries=BOUNDS_GREECE_EGSA, extend="both")
-    cbar.set_ticks([2, 6, 36, 100])
-    cbar.set_ticklabels(["2", "6", "36", "100"])
-    cbar.set_label("Ραγδαιότητα υετού / χιονιού (mm/h)", fontsize=12)
+    add_rain_snow_colorbars(
+        ax, img, snow_img,
+        boundaries=BOUNDS_GREECE_EGSA,
+        ticks=[2, 6, 36, 100],
+        ticklabels=["2", "6", "36", "100"],
+        extend="both",
+    )
 
     ax.set_title("Υπολογ. τελευταία διαθέσιμη ραγδαιότητα υετού", fontsize=14, pad=10, loc="center")
     ax.tick_params(axis="both", which="major", labelsize=10, pad=2)
@@ -1949,7 +2007,7 @@ def run_cyprus():
     ax.set_ylabel("Latitude", fontsize=11)
     ax.grid(True, linewidth=0.3, alpha=0.5)
 
-    img = plot_rain_snow_layers(
+    img, snow_img = plot_rain_snow_layers(
         ax=ax,
         intensity=masked_intensity,
         snow_mask=snow_mask,
@@ -2029,10 +2087,7 @@ def run_cyprus():
             if len(label_pts) == 1 or (len(label_pts) % 50 == 0):
                 label_tree = cKDTree(np.array(label_pts))
 
-    divider = make_axes_locatable(ax)
-    cax = divider.append_axes("right", size="3%", pad=0.1)
-    cbar = plt.colorbar(img, cax=cax)
-    cbar.set_label("Ραγδαιότητα υετού / χιονιού (mm/h)", fontsize=12)
+    add_rain_snow_colorbars(ax, img, snow_img)
 
     ax.set_title("Υπολογ. τελευταία διαθέσιμη ραγδαιότητα υετού", fontsize=14, pad=10, loc="center")
     ax.tick_params(axis="both", which="major", labelsize=10, pad=2)
