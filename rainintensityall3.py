@@ -246,7 +246,7 @@ BOUNDS_GREECE_EGSA = [0.1, 2, 6, 36, 100]
 NORM_GREECE_EGSA = BoundaryNorm(boundaries=BOUNDS_GREECE_EGSA, ncolors=CMAP_GREECE_EGSA.N)
 
 # Snow colours use the same intensity breaks as rain
-CMAP_SNOW_GREECE_EGSA = ListedColormap(["#efedf5", "#bcbddc", "#807dba", "#4a1486"])
+CMAP_SNOW_GREECE_EGSA = ListedColormap(["#bcbddc", "#9e9ac8", "#756bb1", "#54278f"])
 CMAP_SNOW_GREECE_EGSA.set_under("#ffffff")
 CMAP_SNOW_GREECE_EGSA.set_over("#3f007d")
 CMAP_SNOW_GREECE_EGSA.set_bad("#ffffff")
@@ -259,7 +259,7 @@ CMAP_CYPRUS.set_bad("#ffffff")
 BOUNDS_CYPRUS = [0.0, 0.2, 2, 6, 40, 100]
 NORM_CYPRUS = BoundaryNorm(boundaries=BOUNDS_CYPRUS, ncolors=CMAP_CYPRUS.N)
 
-CMAP_SNOW_CYPRUS = ListedColormap(["#f2f0f7", "#dadaeb", "#bcbddc", "#807dba", "#4a1486"])
+CMAP_SNOW_CYPRUS = ListedColormap(["#dadaeb", "#bcbddc", "#9e9ac8", "#756bb1", "#54278f"])
 CMAP_SNOW_CYPRUS.set_under("#ffffff")
 CMAP_SNOW_CYPRUS.set_over("#3f007d")
 CMAP_SNOW_CYPRUS.set_bad("#ffffff")
