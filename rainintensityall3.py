@@ -402,12 +402,17 @@ def add_rain_snow_colorbars(ax, rain_img, snow_img, boundaries=None,
     """
     Adjacent colourbars (Βροχή | Χιονόνερο | Χιόνι) sharing the same intensity breaks.
     """
-    divider = make_axes_locatable(ax)
-    cax_rain = divider.append_axes("right", size="3%", pad=0.1)
+    # Colourbars are placed relative to the map's own frame (axes coordinates),
+    # so they stay right next to it even when the map keeps a fixed aspect ratio.
+    bar_w, first_gap, gap = 0.03, 0.015, 0.045
+    x = 1.0 + first_gap
+    cax_rain = ax.inset_axes([x, 0.0, bar_w, 1.0])
+    x += bar_w + gap
     cax_sleet = None
     if sleet_img is not None:
-        cax_sleet = divider.append_axes("right", size="3%", pad=0.3)
-    cax_snow = divider.append_axes("right", size="3%", pad=0.3)
+        cax_sleet = ax.inset_axes([x, 0.0, bar_w, 1.0])
+        x += bar_w + gap
+    cax_snow = ax.inset_axes([x, 0.0, bar_w, 1.0])
 
     kw = {"extend": extend}
     if boundaries is not None:
