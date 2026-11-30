@@ -237,7 +237,7 @@ ISO_ALT_ROUND_M = 50
 ISO_ALT_MIN_M = 0
 ISO_ALT_MAX_M = 5000
 
-# Colormap (Greece + EGSA) to match your Greece/Attica/Crete/NE scripts
+# Rain colours (Greece + EGSA)
 CMAP_GREECE_EGSA = ListedColormap(["#deebf7", "#9ecae1", "#4292c6", "#08519c"])
 CMAP_GREECE_EGSA.set_under("#ffffff")
 CMAP_GREECE_EGSA.set_over("#08306b")
@@ -245,11 +245,73 @@ CMAP_GREECE_EGSA.set_bad("#ffffff")
 BOUNDS_GREECE_EGSA = [0.1, 2, 6, 36, 100]
 NORM_GREECE_EGSA = BoundaryNorm(boundaries=BOUNDS_GREECE_EGSA, ncolors=CMAP_GREECE_EGSA.N)
 
-# Cyprus colormap (from your Cyprus script)
+# Snow colours use the same intensity breaks as rain
+CMAP_SNOW_GREECE_EGSA = ListedColormap(["#efedf5", "#bcbddc", "#807dba", "#4a1486"])
+CMAP_SNOW_GREECE_EGSA.set_under("#ffffff")
+CMAP_SNOW_GREECE_EGSA.set_over("#3f007d")
+CMAP_SNOW_GREECE_EGSA.set_bad("#ffffff")
+
+# Cyprus rain colours
 CMAP_CYPRUS = ListedColormap(["#ffffff", "#deebf7", "#9ecae1", "#4292c6", "#08519c"])
+CMAP_CYPRUS.set_under("#ffffff")
+CMAP_CYPRUS.set_over("#08306b")
+CMAP_CYPRUS.set_bad("#ffffff")
 BOUNDS_CYPRUS = [0.0, 0.2, 2, 6, 40, 100]
 NORM_CYPRUS = BoundaryNorm(boundaries=BOUNDS_CYPRUS, ncolors=CMAP_CYPRUS.N)
 
+CMAP_SNOW_CYPRUS = ListedColormap(["#f2f0f7", "#dadaeb", "#bcbddc", "#807dba", "#4a1486"])
+CMAP_SNOW_CYPRUS.set_under("#ffffff")
+CMAP_SNOW_CYPRUS.set_over("#3f007d")
+CMAP_SNOW_CYPRUS.set_bad("#ffffff")
+
+def plot_rain_snow_layers(
+    ax,
+    intensity,
+    snow_mask,
+    extent,
+    rain_cmap,
+    snow_cmap,
+    norm,
+    alpha=0.7,
+):
+    intensity_array = np.asarray(intensity, dtype=float)
+    valid_intensity = ma.masked_invalid(intensity_array)
+
+    snow_cells = (
+        np.asarray(snow_mask, dtype=bool)
+        & np.isfinite(intensity_array)
+    )
+
+    rain_array = ma.masked_where(snow_cells, valid_intensity)
+    snow_array = ma.masked_where(~snow_cells, valid_intensity)
+
+    # Make masked cells transparent so the two layers do not cover each other.
+    rain_cmap_display = rain_cmap.copy()
+    rain_cmap_display.set_bad((1, 1, 1, 0))
+
+    snow_cmap_display = snow_cmap.copy()
+    snow_cmap_display.set_bad((1, 1, 1, 0))
+
+    rain_image = ax.imshow(
+        rain_array,
+        extent=extent,
+        origin="lower",
+        cmap=rain_cmap_display,
+        norm=norm,
+        alpha=alpha,
+    )
+
+    ax.imshow(
+        snow_array,
+        extent=extent,
+        origin="lower",
+        cmap=snow_cmap_display,
+        norm=norm,
+        alpha=alpha,
+        zorder=rain_image.get_zorder() + 1,
+    )
+
+    return rain_image
 
 # =============================================================================
 # ENCRYPTED ASSET HELPERS (Greece + EGSA only)
@@ -1159,15 +1221,16 @@ def run_greece():
 
     # plot
     fig, ax = plt.subplots(figsize=(10, 10), dpi=300)
-    arr = ma.masked_invalid(masked_intensity)
 
-    img = ax.imshow(
-        arr,
+    img = plot_rain_snow_layers(
+        ax=ax,
+        intensity=masked_intensity,
+        snow_mask=snow_mask,
         extent=(GRID_LON_MIN, GRID_LON_MAX, GRID_LAT_MIN, GRID_LAT_MAX),
-        origin="lower",
-        cmap=CMAP_GREECE_EGSA,
+        rain_cmap=CMAP_GREECE_EGSA,
+        snow_cmap=CMAP_SNOW_GREECE_EGSA,
         norm=NORM_GREECE_EGSA,
-        alpha=0.7
+        alpha=0.7,
     )
 
     greece.boundary.plot(ax=ax, color="black", linewidth=0.5)
@@ -1225,7 +1288,7 @@ def run_greece():
     cbar = plt.colorbar(img, cax=cax, boundaries=BOUNDS_GREECE_EGSA, extend="both")
     cbar.set_ticks([2, 6, 36, 100])
     cbar.set_ticklabels(["2", "6", "36", "100"])
-    cbar.set_label("Ραγδαιότητα υετού (mm/h)", fontsize=12)
+    cbar.set_label("Ραγδαιότητα υετού / χιονιού (mm/h)", fontsize=12)
 
     ax.set_title("Υπολογ. τελευταία διαθέσιμη ραγδαιότητα υετού", fontsize=14, pad=10, loc="center")
     ax.set_xlabel("Γεωγρ. μήκος", fontsize=12)
@@ -1468,17 +1531,16 @@ def run_egsa_region(cfg: dict):
 
     # plot
     fig, ax = plt.subplots(figsize=(10, 10), dpi=300)
-    arr = ma.masked_invalid(masked_intensity)
-
-    img = ax.imshow(
-        arr,
+    img = plot_rain_snow_layers(
+        ax=ax,
+        intensity=masked_intensity,
+        snow_mask=snow_mask,
         extent=(x_min, x_max, y_min, y_max),
-        origin="lower",
-        cmap=CMAP_GREECE_EGSA,
+        rain_cmap=CMAP_GREECE_EGSA,
+        snow_cmap=CMAP_SNOW_GREECE_EGSA,
         norm=NORM_GREECE_EGSA,
-        alpha=0.7
+        alpha=0.7,
     )
-
     greece_clip.boundary.plot(ax=ax, color="black", linewidth=0.5)
 
     ax.set_xlim(x_min, x_max)
@@ -1582,7 +1644,7 @@ def run_egsa_region(cfg: dict):
     cbar = plt.colorbar(img, cax=cax, boundaries=BOUNDS_GREECE_EGSA, extend="both")
     cbar.set_ticks([2, 6, 36, 100])
     cbar.set_ticklabels(["2", "6", "36", "100"])
-    cbar.set_label("Ραγδαιότητα υετού (mm/h)", fontsize=12)
+    cbar.set_label("Ραγδαιότητα υετού / χιονιού (mm/h)", fontsize=12)
 
     ax.set_title("Υπολογ. τελευταία διαθέσιμη ραγδαιότητα υετού", fontsize=14, pad=10, loc="center")
     ax.tick_params(axis="both", which="major", labelsize=10, pad=2)
@@ -1887,16 +1949,17 @@ def run_cyprus():
     ax.set_ylabel("Latitude", fontsize=11)
     ax.grid(True, linewidth=0.3, alpha=0.5)
 
-    arr = ma.masked_invalid(masked_intensity)
-    img = ax.imshow(
-        arr,
+    img = plot_rain_snow_layers(
+        ax=ax,
+        intensity=masked_intensity,
+        snow_mask=snow_mask,
         extent=(E_MIN, E_MAX, N_MIN, N_MAX),
-        origin="lower",
-        cmap=CMAP_CYPRUS,
+        rain_cmap=CMAP_CYPRUS,
+        snow_cmap=CMAP_SNOW_CYPRUS,
         norm=NORM_CYPRUS,
-        alpha=0.7
+        alpha=0.7,
     )
-
+  
     plot_boundary_proj(ax, cyprus_boundary_utm, linewidth=0.5, color="black")
     ax.set_aspect("equal")
 
@@ -1969,7 +2032,7 @@ def run_cyprus():
     divider = make_axes_locatable(ax)
     cax = divider.append_axes("right", size="3%", pad=0.1)
     cbar = plt.colorbar(img, cax=cax)
-    cbar.set_label("Ραγδαιότητα υετού (mm/h)", fontsize=12)
+    cbar.set_label("Ραγδαιότητα υετού / χιονιού (mm/h)", fontsize=12)
 
     ax.set_title("Υπολογ. τελευταία διαθέσιμη ραγδαιότητα υετού", fontsize=14, pad=10, loc="center")
     ax.tick_params(axis="both", which="major", labelsize=10, pad=2)
