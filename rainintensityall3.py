@@ -2237,7 +2237,7 @@ EGSA_REGIONS = {
 
     "swgreece": {
         "name": "SW Greece",
-        "bbox": (20.0, 24.0, 36.0, 39.0),
+        "bbox": (21.06, 23.6, 36.0, 38.45),
         "prefix": "rain_intensity_swgreece_",
         "latest_name": "latestswgreece.png",
         "remote_keep": 216,
