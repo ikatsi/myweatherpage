@@ -2207,7 +2207,7 @@ EGSA_REGIONS = {
     },
     "negreece": {
         "name": "NE Greece",
-        "bbox": (22.0, 26.6, 39.7, 41.8),
+        "bbox": (22.84, 26.6, 39.7, 41.8),
         "prefix": "rain_intensity_negreece_",
         "latest_name": "latestnegreece.png",
         "remote_keep": 216,
@@ -2267,7 +2267,7 @@ EGSA_REGIONS = {
 
     "nwgreece": {
         "name": "NW Greece",
-        "bbox": (19.36, 23.8, 38.53, 41.2),
+        "bbox": (19.36, 21.71, 38.76, 40.55),
         "prefix": "rain_intensity_nwgreece_",
         "latest_name": "latestnwgreece.png",
         "remote_keep": 216,
@@ -2294,14 +2294,73 @@ EGSA_REGIONS = {
         },
         "footer_version": "v4.2-egsa2100",
     },
-}
 
+    "thessaly": {
+        "name": "Thessaly",
+        "bbox": (21.0, 24.0, 38.9, 40.2),
+        "prefix": "rain_intensity_thessaly_",
+        "latest_name": "latestthessaly.png",
+        "remote_keep": 216,
+        "time_window_min": 45,
+        "grid_n": 300,
+        "idw": {
+            "power": 2,
+            "k": 8,
+            "max_distance_m": 120_000,
+            "distance_mask_m": 170_000,
+        },
+        "snow": {
+            "min_sep_m": 4_500,
+            "max_snowflakes": 5000,
+            "fontsize": 6,
+            "stroke_w": 1.2,
+            "seed": 123,
+        },
+        "labels": {
+            "every_n": 3,
+            "min_sep_m": 18_000,
+            "y_offset_m": 3_000,
+            "fontsize": 6,
+        },
+        "footer_version": "v4.2-egsa2100",
+    },
+
+    "wcmacedonia": {
+        "name": "W-C Macedonia",
+        "bbox": (20.72, 23.46, 39.8, 41.36),
+        "prefix": "rain_intensity_wcmacedonia_",
+        "latest_name": "latestwcmacedonia.png",
+        "remote_keep": 216,
+        "time_window_min": 45,
+        "grid_n": 300,
+        "idw": {
+            "power": 2,
+            "k": 8,
+            "max_distance_m": 120_000,
+            "distance_mask_m": 170_000,
+        },
+        "snow": {
+            "min_sep_m": 4_500,
+            "max_snowflakes": 5000,
+            "fontsize": 6,
+            "stroke_w": 1.2,
+            "seed": 123,
+        },
+        "labels": {
+            "every_n": 3,
+            "min_sep_m": 18_000,
+            "y_offset_m": 3_000,
+            "fontsize": 6,
+        },
+        "footer_version": "v4.2-egsa2100",
+    },
+}
 
 # =============================================================================
 # MAIN CLI
 # =============================================================================
 def main():
-    egsa_keys = ["attica", "crete", "negreece", "nwgreece", "swgreece"]
+    egsa_keys = ["attica", "crete", "nwgreece", "thessaly", "wcmacedonia", "negreece", "swgreece"]
 
     parser = argparse.ArgumentParser()
     parser.add_argument(
