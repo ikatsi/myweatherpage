@@ -3,9 +3,6 @@ name: Process source data
 on:
   workflow_dispatch:
 
-  schedule:
-    - cron: "7,27,47 * * * *"
-
 concurrency:
   group: process-source-data
   cancel-in-progress: true
