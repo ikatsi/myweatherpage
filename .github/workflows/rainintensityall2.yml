@@ -3,8 +3,6 @@ name: Build rain intensity maps (all regions + MTG lightning)
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '*/15 * * * *'
 
 concurrency:
   group: rain-all-${{ github.workflow }}-${{ github.ref }}
