@@ -1,4 +1,4 @@
-name: Build Tnow maps
+name: Build Tnow + Today maps
 
 on:
   workflow_dispatch:
@@ -11,34 +11,85 @@ permissions:
   contents: read
 
 jobs:
-  run-tnow:
+  run-tnow-today:
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
     env:
       MPLBACKEND: Agg
-      PRIVATE_WEATHERNOW_URL: ${{ secrets.PRIVATE_WEATHERNOW_URL }}
+      PRIVATE_WEATHERNOW_URL:   ${{ secrets.PRIVATE_WEATHERNOW_URL }}
       PRIVATE_WEATHERNOW_TOKEN: ${{ secrets.PRIVATE_WEATHERNOW_TOKEN }}
-      FTP_HOST: ${{ secrets.FTP_HOST }}
-      FTP_USER: ${{ secrets.FTP_USER }}
-      FTP_PASS: ${{ secrets.FTP_PASS }}
-      GEOJSON_PASS: ${{ secrets.GEOJSON_PASS }}
-      STATION_EXCLUSION_RULES: ${{ secrets.STATION_EXCLUSION_RULES }}
+      FTP_HOST:                 ${{ secrets.FTP_HOST }}
+      FTP_USER:                 ${{ secrets.FTP_USER }}
+      FTP_PASS:                 ${{ secrets.FTP_PASS }}
+      GEOJSON_PASS:             ${{ secrets.GEOJSON_PASS }}
+      BRAND_NAME:               ${{ secrets.BRAND_NAME }}
+      STATION_EXCLUSION_RULES:  ${{ secrets.STATION_EXCLUSION_RULES }}
+      WEATHERNOW_FILE:          weathernow_shared.txt
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Set up environment and assets
+        id: setup
         uses: ./.github/actions/setup
         with:
           cyprus: "true"
 
+      - name: Download weather feed once (shared by both scripts)
+        shell: bash
+        run: |
+          # If this download fails, each script falls back to its own download.
+          for attempt in 1 2 3; do
+            if curl -sS --fail --max-time 60 \
+                 -A "Mozilla/5.0" \
+                 -H "X-EKairos-Token: ${PRIVATE_WEATHERNOW_TOKEN}" \
+                 -o feed_download.tmp "${PRIVATE_WEATHERNOW_URL}" \
+               && python - <<'PY'
+          import sys
+          expected = ["Datetime", "TNow", "TMax", "TMin", "RHNow", "WindDirNow",
+                      "WindSpeedNow", "RainIntensity", "TodayRain", "Latitude",
+                      "Longitude", "Country", "webcode", "citygr", "Type",
+                      "Altitude", "Weblink"]
+          with open("feed_download.tmp", encoding="utf-8-sig") as f:
+              header = f.readline().rstrip("\r\n").split("\t")
+          sys.exit(0 if header == expected else 1)
+          PY
+            then
+              mv feed_download.tmp "${WEATHERNOW_FILE}"
+              echo "Feed downloaded on attempt ${attempt}."
+              exit 0
+            fi
+            echo "Feed attempt ${attempt} failed."
+            sleep 10
+          done
+          rm -f feed_download.tmp
+          echo "Shared feed unavailable; scripts will download it themselves."
+
       - name: Run tnow.py
+        id: tnow
         run: |
           python tnow.py
+
+      - name: Run today.py
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          python today.py
+
+      - name: Upload Today map artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TodayMaps
+          path: |
+            TodayRainMaps/**
+            TminMaps/**
+            TmaxMaps/**
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Cleanup local outputs
         if: always()
         run: |
-          rm -rf Tnowmaps || true
+          rm -rf Tnowmaps "${WEATHERNOW_FILE}" || true
