@@ -634,89 +634,6 @@ def pick_station_label_column(df: pd.DataFrame) -> str:
     return "webcode"
 
 
-def add_top10_box_greece(ax, tt0: pd.DataFrame, frost_text: str = "") -> None:
-    """
-    Transparent top-right info + map markers (1..10).
-    - Cold 10: blue numbers
-    - Hot 10: red numbers
-    """
-    if tt0 is None or tt0.empty:
-        return
-    if "TNow" not in tt0.columns:
-        return
-
-    label_col = pick_station_label_column(tt0)
-
-    tmp = tt0.copy()
-    tmp["TNow"] = pd.to_numeric(tmp["TNow"], errors="coerce")
-    tmp = tmp.dropna(subset=["TNow", "Latitude", "Longitude"])
-    if tmp.empty:
-        return
-
-    if label_col not in tmp.columns:
-        tmp[label_col] = "station"
-
-    cold10 = tmp.nsmallest(10, "TNow").copy()
-    hot10  = tmp.nlargest(10, "TNow").copy()
-
-    # ---- build text block (shortened names with today.py abbreviations)
-    def fmt_block(dfx: pd.DataFrame, title: str) -> str:
-        lines = [title]
-        i = 1
-        for _, r in dfx.iterrows():
-            try:
-                t = float(r["TNow"])
-            except Exception:
-                continue
-            name = shorten_for_box(str(r.get(label_col, "–")), max_chars=TOPBOX_NAME_MAX)
-            lines.append(f"{i}. {name}: {fmt_decimal_comma(t, 1)}°C")
-            i += 1
-        return "\n".join(lines)
-
-    box_text = frost_text
-
-    if not box_text:
-        return
-        
-    # Transparent box (no background), keep readability with white stroke
-    ax.text(
-        0.99, 0.99, box_text,
-        transform=ax.transAxes,
-        ha="right", va="top",
-        fontsize=8.2,
-        color="black",
-        bbox=dict(facecolor="none", edgecolor="none", boxstyle="round,pad=0.25"),
-        path_effects=[pe.withStroke(linewidth=2.5, foreground="white")]
-    )
-
-    # ---- draw map markers 1..10 for cold/hot (with white outline)
-    def draw_rank_markers(dfx: pd.DataFrame, color: str):
-        rank = 1
-        for _, r in dfx.iterrows():
-            try:
-                lon = float(r["Longitude"])
-                lat = float(r["Latitude"])
-            except Exception:
-                continue
-
-            # subtle ring so the point is visible
-            ax.scatter([lon], [lat], s=70, facecolors="none", edgecolors=color,
-                       linewidths=1.2, zorder=12)
-
-            txt = ax.text(
-                lon, lat, str(rank),
-                ha="center", va="center",
-                fontsize=8, fontweight="normal",
-                color=color, zorder=13
-            )
-            txt.set_path_effects([pe.withStroke(linewidth=2.0, foreground="white")])
-            rank += 1
-            if rank > 10:
-                break
-
-    ### draw_rank_markers(cold10, color="#1d4ed8")  # blue-ish ### δείχνει τα τοπ 10 ψυχρότερα πάνω στον χάρτη
-    ### draw_rank_markers(hot10,  color="#dc2626")  # red-ish  ### δείχνει τα τοπ 10 θερμότερα πάνω στον χάρτη
-
 def add_top5_box_cyprus(ax, tt0: pd.DataFrame) -> None:
     """
     Transparent top-right Cyprus info box.
@@ -1167,6 +1084,11 @@ def make_tnow_greece_wgs(df, greece_gdf_wgs, dem_path, athens_now):
     # =========================
     # POPULATION-WEIGHTED STATISTICS
     # =========================
+    pct_population_below_0 = 0.0
+    pct_population_above_30 = 0.0
+    pct_population_above_37 = 0.0
+    pct_population_above_40 = 0.0
+    pct_population_below_0_text = "–"
     pct_population_above_30_text = "–"
     pct_population_above_37_text = "–"
     pct_population_above_40_text = "–"
@@ -1223,6 +1145,16 @@ def make_tnow_greece_wgs(df, greece_gdf_wgs, dem_path, athens_now):
             pct_population_above_40
         )
 
+        below_0_mask = mapped_mask & (out < 0.0)
+        pct_population_below_0 = (
+            100.0
+            * float(np.sum(population_grid[below_0_mask]))
+            / total_population
+        )
+        pct_population_below_0_text = format_population_pct(
+            pct_population_below_0
+        )
+
         print(
             f"ℹ️ Gridded population total: "
             f"{total_population:,.0f}"
@@ -1245,6 +1177,7 @@ def make_tnow_greece_wgs(df, greece_gdf_wgs, dem_path, athens_now):
             f"{pct_population_above_40:.1f}%"
         )
     except Exception as e:
+        pct_population_below_0_text = "–"
         pct_population_above_30_text = "–"
         pct_population_above_37_text = "–"
         pct_population_above_40_text = "–"
@@ -1273,25 +1206,18 @@ def make_tnow_greece_wgs(df, greece_gdf_wgs, dem_path, athens_now):
     pct_above_40_text = format_pct_with_observed_floor(pct_above_40, 40.0)
 
     # =========================
-    # FROST % FROM out ONLY, WITH OBSERVED-STATION DISPLAY FLOOR
+    # FROST % (<0°C) FROM out ONLY, WITH OBSERVED-STATION DISPLAY FLOOR
     # =========================
-    frost_text = ""
-    try:
-        frost_mask = mapped_mask & (out <= 0.0)
-        frost_area_km2 = float(np.sum(cell_area_km2[frost_mask]))
-        frost_pct = 100.0 * frost_area_km2 / GREECE_RASTERIZED_LAND_AREA_KM2
-        observed_frost = bool((tt0["TNow"] <= 0.0).any())
+    frost_mask = mapped_mask & (out < 0.0)
+    frost_area_km2 = float(np.sum(cell_area_km2[frost_mask]))
+    pct_below_0 = 100.0 * frost_area_km2 / GREECE_RASTERIZED_LAND_AREA_KM2
+    observed_frost = bool((tt0["TNow"] < 0.0).any())
 
-        if frost_pct < 0.1 and (frost_pct > 0.0 or observed_frost):
-            frost_pct_text = "<0,1%"
-        else:
-            frost_pct_text = fmt_decimal_comma(frost_pct, 1) + "%"
-
-        if frost_pct > 0.0 or observed_frost:
-            frost_text = f"{frost_pct_text} της επικράτειας\nμε παγετό αέρα"
-    except Exception:
-        frost_text = ""
-
+    if pct_below_0 < 0.1 and (pct_below_0 > 0.0 or observed_frost):
+        pct_below_0_text = "<0,1%"
+    else:
+        pct_below_0_text = fmt_decimal_comma(pct_below_0, 1) + "%"
+    
     fig, ax = plt.subplots(figsize=(12, 8))
     img = ax.imshow(
         ma.masked_invalid(out),
@@ -1324,18 +1250,43 @@ def make_tnow_greece_wgs(df, greece_gdf_wgs, dem_path, athens_now):
             if np.isfinite(actual_station_max):
                 display_max = max(display_max, actual_station_max)
 
+        stat_lines = []
+
+        if pct_below_0_text != "0,0%" or pct_population_below_0 > 0.0:
+            stat_lines.append(
+                f"<0°C: {pct_below_0_text} | "
+                f"{pct_population_below_0_text}"
+            )
+
+        if pct_above_30_text != "0,0%" or pct_population_above_30 > 0.0:
+            stat_lines.append(
+                f">30°C: {pct_above_30_text} | "
+                f"{pct_population_above_30_text}"
+            )
+
+        if pct_above_37_text != "0,0%" or pct_population_above_37 > 0.0:
+            stat_lines.append(
+                f">37°C: {pct_above_37_text} | "
+                f"{pct_population_above_37_text}"
+            )
+
+        if pct_above_40_text != "0,0%" or pct_population_above_40 > 0.0:
+            stat_lines.append(
+                f">40°C: {pct_above_40_text} | "
+                f"{pct_population_above_40_text}"
+            )
+
         mm_text = (
             "Εύρος θερμοκρασιών στην ξηρά:\n"
             f"{fmt_decimal_comma(display_min, 1)} έως "
-            f"{fmt_decimal_comma(display_max, 1)}°C\n\n"
-            "Ποσοστό έκτασης | μόνιμου πληθυσμού:\n"
-            f">30°C: {pct_above_30_text} | "
-            f"{pct_population_above_30_text}\n"
-            f">37°C: {pct_above_37_text} | "
-            f"{pct_population_above_37_text}\n"
-            f">40°C: {pct_above_40_text} | "
-            f"{pct_population_above_40_text}"
+            f"{fmt_decimal_comma(display_max, 1)}°C"
         )
+
+        if stat_lines:
+            mm_text += (
+                "\n\nΠοσοστό έκτασης | μόνιμου πληθυσμού:\n"
+                + "\n".join(stat_lines)
+            )
         
         ax.text(
             0.01, 0.985, mm_text,
@@ -1349,8 +1300,6 @@ def make_tnow_greece_wgs(df, greece_gdf_wgs, dem_path, athens_now):
 
     ax.set_xlabel("Γεωγρ. μήκος", fontsize=12)
     ax.set_ylabel("Γεωγρ. πλάτος", fontsize=12)
-
-    add_top10_box_greece(ax, tt0, frost_text=frost_text)
 
     ax.text(
         0.01, 0.01, stamp_text(athens_now),
