@@ -1164,7 +1164,9 @@ def main():
     # 2) Weather feed and Tw field
     # -------------------------------------------------------------------------
     cache_txt = os.path.join(CACHE_DIR, "weathernow_cached.txt")
-    weather_text, source = robust_fetch_text(CURRENTWEATHER_URL, cache_txt=cache_txt, timeout=60, tries=6)
+    feed_file = os.environ.get("WEATHERNOW_FILE", "").strip()
+    feed_source = feed_file if feed_file and os.path.exists(feed_file) else CURRENTWEATHER_URL
+    weather_text, source = robust_fetch_text(feed_source, cache_txt=cache_txt, timeout=60, tries=6)
     with open(cache_txt, "w", encoding="utf-8") as f:
         f.write(weather_text)
 
