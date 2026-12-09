@@ -1,4 +1,4 @@
-name: Build Tnow + Today maps
+name: Build Tnow + Today + meteoam maps
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ permissions:
 jobs:
   run-tnow-today:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     env:
       MPLBACKEND: Agg
@@ -25,6 +25,10 @@ jobs:
       GEOJSON_PASS:             ${{ secrets.GEOJSON_PASS }}
       BRAND_NAME:               ${{ secrets.BRAND_NAME }}
       STATION_EXCLUSION_RULES:  ${{ secrets.STATION_EXCLUSION_RULES }}
+      HSAF_HOST:                ${{ secrets.HSAF_HOST }}
+      HSAF_USER:                ${{ secrets.HSAF_USER }}
+      HSAF_PASS:                ${{ secrets.HSAF_PASS }}
+      HSAF_REMOTE_DIR:          ${{ secrets.HSAF_REMOTE_DIR }}
       WEATHERNOW_FILE:          weathernow_shared.txt
 
     steps:
@@ -72,6 +76,11 @@ jobs:
         run: |
           python tnow.py
 
+      - name: Run meteoam.py
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          python meteoam.py
+
       - name: Run today.py
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
@@ -92,4 +101,4 @@ jobs:
       - name: Cleanup local outputs
         if: always()
         run: |
-          rm -rf Tnowmaps "${WEATHERNOW_FILE}" || true
+          rm -rf Tnowmaps ptype_hsaf_greece hsaf_cache "${WEATHERNOW_FILE}" || true
