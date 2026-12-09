@@ -1517,6 +1517,14 @@ def make_temp_map_national(df, greece_gdf, grid_x, grid_y, geo_mask,
         pct_below_0 = pct_area_below(0.0)
         pct_above_20 = pct_area_above(20.0)
 
+        if 0.0 < pct_below_0 < 0.1:
+            pct_below_0_text = "<0,1%"
+        else:
+            pct_below_0_text = (
+                f"{pct_below_0:.1f}%"
+                .replace(".", ",")
+            )
+            
         if 0.0 < pct_above_20 < 0.1:
             pct_above_20_text = "<0,1%"
         else:
@@ -1530,7 +1538,6 @@ def make_temp_map_national(df, greece_gdf, grid_x, grid_y, geo_mask,
 
         # Calculate the population living in areas where interpolated Tmin is <0°C.
         pct_population_below_0_text = "–"
-        population_below_0_text = "–"
 
         try:
             population_grid = aggregate_population_to_national_grid(
@@ -1576,12 +1583,9 @@ def make_temp_map_national(df, greece_gdf, grid_x, grid_y, geo_mask,
                     .replace(".", ",")
                 )
 
-            population_below_0_text = f"{population_below_0:,.0f}"
-
             print(
                 f"ℹ️ Tmin population <0°C: "
-                f"{population_below_0:,.0f} "
-                f"({pct_population_below_0:.1f}% of Greece)"
+                f"{pct_population_below_0:.1f}% of Greece"
             )
 
         except Exception as e:
@@ -1591,11 +1595,8 @@ def make_temp_map_national(df, greece_gdf, grid_x, grid_y, geo_mask,
         special_levels = [0.0, 10.0, 20.0, 25.0, 30.0]
 
         tmin_stat_lines = [
-            (
-                f"<0°C: {pct_below_0:.1f}% | "
-                f"{pct_population_below_0_text} "
-                f"({population_below_0_text} άτομα)"
-            ).replace(".", ",")
+            f"<0°C: {pct_below_0_text} | "
+            f"{pct_population_below_0_text}"
         ]
 
         if pct_above_20 > 0.0 or pct_population_above_20 > 0.0:
