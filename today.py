@@ -2607,7 +2607,12 @@ def main():
     ensure_geojson_present()
     ensure_dem_present()
 
-    text = fetch_weathernow_text(DATA_URL)
+    feed_file = os.environ.get("WEATHERNOW_FILE", "").strip()
+    if feed_file and os.path.exists(feed_file):
+        with open(feed_file, "r", encoding="utf-8-sig") as f:
+            text = f.read()
+    else:
+        text = fetch_weathernow_text(DATA_URL)
     data = read_tabbed_df(text)
 
     if "Datetime" not in data.columns:
