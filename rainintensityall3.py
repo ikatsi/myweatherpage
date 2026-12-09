@@ -2575,13 +2575,20 @@ def main():
 
 # Shared inputs are scoped to this Python process, never a cross-run stale cache.
 _SHARED_FEED = None
+_FEED_FAILED = False
 _GREECE_GEOMETRY = None
 
 def shared_weather_feed(url, cache_txt, timeout=60, tries=6):
-    global _SHARED_FEED
+    global _SHARED_FEED, _FEED_FAILED
+    if _FEED_FAILED:
+        raise RuntimeError("Weather feed already failed in this run; skipping.")
     if _SHARED_FEED is None:
         started = time.perf_counter()
-        text, source = robust_fetch_text(url, cache_txt, timeout, tries)
+        try:
+            text, source = robust_fetch_text(url, cache_txt, timeout, tries)
+        except Exception:
+            _FEED_FAILED = True
+            raise
         expected = "Datetime TNow TMax TMin RHNow WindDirNow WindSpeedNow RainIntensity TodayRain Latitude Longitude Country webcode citygr Type Altitude Weblink".split()
         header = text.lstrip("\ufeff").splitlines()[0].split("\t") if text.strip() else []
         if header != expected:
