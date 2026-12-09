@@ -2586,13 +2586,13 @@ def shared_weather_feed(url, cache_txt, timeout=60, tries=6):
         started = time.perf_counter()
         try:
             text, source = robust_fetch_text(url, cache_txt, timeout, tries)
+            expected = "Datetime TNow TMax TMin RHNow WindDirNow WindSpeedNow RainIntensity TodayRain Latitude Longitude Country webcode citygr Type Altitude Weblink".split()
+            header = text.lstrip("\ufeff").splitlines()[0].split("\t") if text.strip() else []
+            if header != expected:
+                raise RuntimeError("Weather feed has an unexpected header; HTML is not weather data.")
         except Exception:
             _FEED_FAILED = True
             raise
-        expected = "Datetime TNow TMax TMin RHNow WindDirNow WindSpeedNow RainIntensity TodayRain Latitude Longitude Country webcode citygr Type Altitude Weblink".split()
-        header = text.lstrip("\ufeff").splitlines()[0].split("\t") if text.strip() else []
-        if header != expected:
-            raise RuntimeError("Weather feed has an unexpected header; HTML is not weather data.")
         _SHARED_FEED = (text, source)
         print(f"[TIMING] weather feed: {time.perf_counter()-started:.2f}s", flush=True)
     else:
