@@ -29,55 +29,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up environment and assets
+        uses: ./.github/actions/setup
         with:
-          python-version: "3.11"
-
-      - name: Cache pip
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-tnow-${{ hashFiles('**/requirements.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-tnow-
-
-      - name: Install Python deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install --only-binary=:all: \
-            numpy pandas matplotlib scipy requests \
-            rasterio shapely pyproj fiona geopandas
-
-      - name: Decrypt greece.geojson if needed
-        if: ${{ hashFiles('greece.geojson') == '' }}
-        run: |
-          test -f greece.geojson.enc || { echo "greece.geojson.enc missing"; exit 1; }
-          test -n "${GEOJSON_PASS}" || { echo "GEOJSON_PASS not set"; exit 1; }
-          openssl enc -d -aes-256-cbc -pbkdf2 \
-            -in greece.geojson.enc \
-            -out greece.geojson \
-            -pass pass:"${GEOJSON_PASS}"
-
-      - name: Decrypt cyprus.geojson if needed
-        if: ${{ hashFiles('cyprus.geojson') == '' }}
-        run: |
-          test -f cyprus.geojson.enc || { echo "cyprus.geojson.enc missing"; exit 1; }
-          test -n "${GEOJSON_PASS}" || { echo "GEOJSON_PASS not set"; exit 1; }
-          openssl enc -d -aes-256-cbc -pbkdf2 \
-            -in cyprus.geojson.enc \
-            -out cyprus.geojson \
-            -pass pass:"${GEOJSON_PASS}"
-
-      - name: Decrypt Cyprus altitude raster if needed
-        if: ${{ hashFiles('cyprus_dsm_90m.tif') == '' }}
-        run: |
-          test -f cyprus.tif.enc || { echo "cyprus.tif.enc missing"; exit 1; }
-          test -n "${GEOJSON_PASS}" || { echo "GEOJSON_PASS not set"; exit 1; }
-          openssl enc -d -aes-256-cbc -pbkdf2 \
-            -in cyprus.tif.enc \
-            -out cyprus_dsm_90m.tif \
-            -pass pass:"${GEOJSON_PASS}"
+          cyprus: "true"
 
       - name: Run tnow.py
         run: |
