@@ -1,0 +1,63 @@
+name: e-kairos setup
+description: Cached Python environment plus decrypted map assets
+
+inputs:
+  requirements:
+    description: Requirements file to install
+    default: requirements-maps.txt
+  greece:
+    description: Decrypt greece.geojson and the Greek DEM bundle
+    default: "true"
+  cyprus:
+    description: Decrypt cyprus.geojson and the Cyprus DSM
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      id: py
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Restore cached Python environment
+      id: venv
+      uses: actions/cache@v4
+      with:
+        path: ~/venv
+        key: venv-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles(inputs.requirements) }}
+
+    - name: Install Python packages (only when the cache is empty)
+      if: steps.venv.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        python -m venv ~/venv
+        ~/venv/bin/python -m pip install --upgrade pip
+        ~/venv/bin/pip install -r "${{ inputs.requirements }}"
+
+    - name: Use the Python environment
+      shell: bash
+      run: echo "$HOME/venv/bin" >> "$GITHUB_PATH"
+
+    - name: Decrypt Greek assets
+      if: inputs.greece == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        test -n "${GEOJSON_PASS:-}" || { echo "GEOJSON_PASS not set"; exit 1; }
+        openssl enc -d -aes-256-cbc -pbkdf2 -in greece.geojson.enc -out greece.geojson -pass pass:"${GEOJSON_PASS}"
+        openssl enc -d -aes-256-cbc -pbkdf2 -in altitude.zip.enc -out altitude.zip -pass pass:"${GEOJSON_PASS}"
+        unzip -oq altitude.zip
+        rm -f altitude.zip
+        test -f GRC_alt.vrt || { echo "GRC_alt.vrt missing after unzip"; exit 1; }
+
+    - name: Decrypt Cyprus assets
+      if: inputs.cyprus == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        test -n "${GEOJSON_PASS:-}" || { echo "GEOJSON_PASS not set"; exit 1; }
+        openssl enc -d -aes-256-cbc -pbkdf2 -in cyprus.geojson.enc -out cyprus.geojson -pass pass:"${GEOJSON_PASS}"
+        openssl enc -d -aes-256-cbc -pbkdf2 -in cyprus.tif.enc -out cyprus_dsm_90m.tif -pass pass:"${GEOJSON_PASS}"
