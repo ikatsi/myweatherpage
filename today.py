@@ -1514,7 +1514,8 @@ def make_temp_map_national(df, greece_gdf, grid_x, grid_y, geo_mask,
                            grid_elev, cell_area_km2, out_dir, athens_now, dem_path,
                            var_col, stable_name, title, box_title, sort_ascending,
                            extra_without_topbox_name=None,
-                           show_topbox=True):
+                           show_topbox=True,
+                           population_grid=None):
     if var_col not in df.columns:
         print(f"❌ {var_col} missing.")
         return (None, None)
@@ -1634,9 +1635,8 @@ def make_temp_map_national(df, greece_gdf, grid_x, grid_y, geo_mask,
         pct_population_below_0_text = "–"
 
         try:
-            population_grid = aggregate_population_to_national_grid(
-                POPULATION_PATH
-            )
+            if population_grid is None:
+                raise RuntimeError("Population grid unavailable.")
 
             total_population = float(np.sum(population_grid))
 
@@ -1726,12 +1726,8 @@ def make_temp_map_national(df, greece_gdf, grid_x, grid_y, geo_mask,
         # TMAX POPULATION STATISTICS
         # =========================
         try:
-            population_grid = (
-                aggregate_population_to_national_grid(
-                    POPULATION_PATH
-                )
-            )
-
+            if population_grid is None:
+                raise RuntimeError("Population grid unavailable.")
             total_population = float(
                 np.sum(population_grid)
             )
@@ -2056,6 +2052,10 @@ def prepare_region_contexts(greece_gdf_wgs):
         )
         geo_mask = grid_pts.geometry.within(boundary).values.reshape(grid_x_m.shape)
 
+        # Regional DEM grid, sampled once and reused by the Tmin and Tmax maps.
+        glon, glat = EGSA_TO_WGS.transform(grid_x_m.ravel().tolist(), grid_y_m.ravel().tolist())
+        grid_elev = sample_dem_robust(np.array(glon, dtype=float), np.array(glat, dtype=float), DEM_PATH).reshape(grid_x_m.shape)
+
         contexts[region["key"]] = {
             "region": region,
             "x_min": x_min,
@@ -2066,6 +2066,7 @@ def prepare_region_contexts(greece_gdf_wgs):
             "grid_y_m": grid_y_m,
             "greece_clip": greece_clip,
             "geo_mask": geo_mask,
+            "grid_elev": grid_elev,
         }
 
     return contexts
@@ -2272,8 +2273,7 @@ def make_temp_region_egsa(df, ctx, out_dir, athens_now, dem_path,
         max_distance=AT_MAX_DISTANCE_M, min_neighbors=AT_MIN_NEIGHBORS
     )
 
-    glon, glat = EGSA_TO_WGS.transform(grid_x_m.ravel().tolist(), grid_y_m.ravel().tolist())
-    grid_elev = sample_dem_robust(np.array(glon, dtype=float), np.array(glat, dtype=float), dem_path).reshape(grid_x_m.shape)
+    grid_elev = ctx["grid_elev"]
 
     t_grid = t0_grid + (lapse_grid * grid_elev)
 
@@ -2652,6 +2652,13 @@ def main():
     ).reshape(grid_x.shape)
     cell_area_km2 = build_latitude_weighted_cell_area_km2(grid_y)
 
+    # Population grid, aggregated once and reused by the Tmin and Tmax maps.
+    try:
+        population_grid = aggregate_population_to_national_grid(POPULATION_PATH)
+    except Exception as e:
+        population_grid = None
+        print(f"⚠️ Population aggregation failed: {e}")
+
     # Regional static grids, calculated once and reused by regional maps.
     regional_contexts = prepare_region_contexts(greece)
     attica_ctx = regional_contexts["attica"]
@@ -2696,7 +2703,8 @@ def main():
         stable_name="tmin.png",
         title="Ελάχιστη θερμοκρασία (προσαρμογή υψομέτρου)",
         box_title="Ψυχρότερες 15 περιοχές",
-        sort_ascending=True
+        sort_ascending=True,
+        population_grid=population_grid
     )
 
     tmin_attica, _ = make_temp_region_egsa(
@@ -2730,7 +2738,8 @@ def main():
         box_title="Θερμότερες 15 περιοχές",
         sort_ascending=False,
         extra_without_topbox_name=None,
-        show_topbox=False
+        show_topbox=False,
+        population_grid=population_grid
     )
 
     tmax_attica, _ = make_temp_region_egsa(
