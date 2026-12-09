@@ -143,6 +143,20 @@ SW_LON_MIN, SW_LON_MAX = 20.0, 24.0
 SW_LAT_MIN, SW_LAT_MAX = 36.0, 39.0
 SW_N = 300
 
+# Cyprus (UTM 36N, same approach as tnow.py)
+CY_LON_MIN, CY_LON_MAX = 32.0, 34.9
+CY_LAT_MIN, CY_LAT_MAX = 34.4, 35.9
+CY_N = 300
+
+CYPRUS_GEOJSON_PATH = os.path.join(BASE_DIR, "cyprus.geojson")
+CYPRUS_ALT_TIF_PATH = os.path.join(BASE_DIR, "cyprus_dsm_90m.tif")
+
+CY_IDW_K = 8
+CY_IDW_POWER = 2
+CY_MAX_DISTANCE_M = 40_000
+CY_MIN_NEIGHBORS = 3
+CY_DISTANCE_MASK_M = 40_000
+
 REGIONS = [
     {
         "key": "attica",
@@ -207,6 +221,11 @@ CRS_WGS84 = "EPSG:4326"
 CRS_EGSA87 = "EPSG:2100"
 WGS_TO_EGSA = Transformer.from_crs(CRS_WGS84, CRS_EGSA87, always_xy=True)
 EGSA_TO_WGS = Transformer.from_crs(CRS_EGSA87, CRS_WGS84, always_xy=True)
+
+
+CRS_UTM36N = "EPSG:32636"
+WGS_TO_UTM36N = Transformer.from_crs(CRS_WGS84, CRS_UTM36N, always_xy=True)
+UTM36N_TO_WGS = Transformer.from_crs(CRS_UTM36N, CRS_WGS84, always_xy=True)
 
 AT_IDW_K = 8
 AT_IDW_POWER = 2
@@ -850,6 +869,76 @@ def estimate_local_lapse_rates_egsa(st_x, st_y, st_temp, st_elev,
 
     return lapses
 
+def sample_raster_xy(raster_path: str, xs, ys, input_crs: str) -> np.ndarray:
+    """Sample a raster using coordinates in input_crs (reprojected if needed)."""
+    if not os.path.exists(raster_path):
+        raise FileNotFoundError(f"Raster not found at: {raster_path}")
+
+    xs = np.asarray(xs, dtype=float)
+    ys = np.asarray(ys, dtype=float)
+
+    with rasterio.open(raster_path) as src:
+        if src.crs is None:
+            raise RuntimeError("Raster has no CRS defined.")
+
+        if str(src.crs) != str(input_crs):
+            from rasterio.warp import transform as rio_transform
+            xs2, ys2 = rio_transform(str(input_crs), src.crs, xs.tolist(), ys.tolist())
+        else:
+            xs2, ys2 = xs.tolist(), ys.tolist()
+
+        samples = list(src.sample(zip(xs2, ys2)))
+        arr = np.array(samples, dtype=float).reshape(-1)
+
+        nodata = src.nodata
+        if nodata is not None:
+            arr = np.where(arr == nodata, np.nan, arr)
+
+        arr = np.where(arr < -100, np.nan, arr)
+        arr = np.where(np.isfinite(arr), arr, 0.0)
+
+    return arr
+
+
+def fit_lapse_rate_simple(st_temp, st_elev):
+    st_temp = np.asarray(st_temp, dtype=float)
+    st_elev = np.asarray(st_elev, dtype=float)
+    ok = np.isfinite(st_temp) & np.isfinite(st_elev)
+
+    if np.sum(ok) < 8:
+        return LAPSE_DEFAULT
+
+    try:
+        b, _a = np.polyfit(st_elev[ok], st_temp[ok], 1)
+        return float(np.clip(b, LAPSE_MIN, LAPSE_MAX))
+    except Exception:
+        return LAPSE_DEFAULT
+
+
+def bounds_reasonable_cyprus(geom, lon_min=31.0, lon_max=36.0, lat_min=34.0, lat_max=36.5):
+    try:
+        minx, miny, maxx, maxy = geom.bounds
+        return (
+            (lon_min <= minx <= lon_max) and
+            (lon_min <= maxx <= lon_max) and
+            (lat_min <= miny <= lat_max) and
+            (lat_min <= maxy <= lat_max)
+        )
+    except Exception:
+        return False
+
+
+def swap_geom_xy(geom):
+    from shapely.geometry import Polygon, MultiPolygon
+
+    if isinstance(geom, Polygon):
+        x, y = geom.exterior.xy
+        return Polygon(np.column_stack([y, x]))
+
+    if isinstance(geom, MultiPolygon):
+        return MultiPolygon([swap_geom_xy(g) for g in geom.geoms])
+
+    return geom
 
 # =========================
 # PLOTTING HELPERS
@@ -1144,7 +1233,7 @@ def rain_cmap_norm():
 # =========================
 # DATA PREP
 # =========================
-def prepare_base_data(data: pd.DataFrame) -> pd.DataFrame:
+def prepare_base_data(data: pd.DataFrame, max_lon: float = 30.0) -> pd.DataFrame:
     for col in ["Latitude", "Longitude", "TodayRain", "TMin", "TMax", "TNow",
                 "RHNow", "Baronow", "WindDirNow", "WindSpeedNow", "RainIntensity"]:
         if col in data.columns:
@@ -1152,7 +1241,7 @@ def prepare_base_data(data: pd.DataFrame) -> pd.DataFrame:
 
     data = data[(data["Latitude"].notna()) & (data["Longitude"].notna())]
     data = data[(data["Latitude"] != 0) & (data["Longitude"] != 0)]
-    data = data[data["Longitude"] <= 30]
+    data = data[data["Longitude"] <= max_lon]
 
     data["Datetime"] = pd.to_datetime(data["Datetime"], errors="coerce")
     if getattr(data["Datetime"].dt, "tz", None) is None:
@@ -2224,6 +2313,266 @@ def make_temp_region_egsa(df, ctx, out_dir, athens_now, dem_path,
     print(f"✅ Saved: {main_path}")
     return main_path, None
 
+# =========================
+# CYPRUS MAPS (UTM 36N, land percentages only)
+# =========================
+def prepare_cyprus_context():
+    """
+    Static Cyprus grid: UTM 36N grid, DSM elevation, land mask, boundary.
+    Returns None on any problem, so the Greek maps are never affected.
+    """
+    if not os.path.exists(CYPRUS_GEOJSON_PATH) or not os.path.exists(CYPRUS_ALT_TIF_PATH):
+        print("❌ Cyprus GeoJSON or altitude raster missing.")
+        return None
+
+    try:
+        corners_lon = [CY_LON_MIN, CY_LON_MAX, CY_LON_MIN, CY_LON_MAX]
+        corners_lat = [CY_LAT_MIN, CY_LAT_MIN, CY_LAT_MAX, CY_LAT_MAX]
+        cx, cy = WGS_TO_UTM36N.transform(corners_lon, corners_lat)
+        x_min, x_max = float(np.min(cx)), float(np.max(cx))
+        y_min, y_max = float(np.min(cy)), float(np.max(cy))
+
+        grid_x_m, grid_y_m = np.meshgrid(
+            np.linspace(x_min, x_max, CY_N),
+            np.linspace(y_min, y_max, CY_N)
+        )
+
+        grid_elev = sample_raster_xy(
+            CYPRUS_ALT_TIF_PATH,
+            grid_x_m.ravel(),
+            grid_y_m.ravel(),
+            input_crs=CRS_UTM36N
+        ).reshape(grid_x_m.shape)
+
+        cyprus = gpd.read_file(CYPRUS_GEOJSON_PATH)
+        if cyprus.crs is None:
+            cyprus = cyprus.set_crs(CRS_WGS84)
+        cyprus = cyprus[~cyprus.geometry.is_empty].copy()
+        if not cyprus.geometry.is_valid.all():
+            cyprus.geometry = cyprus.buffer(0)
+
+        cyprus_ll = cyprus.to_crs(CRS_WGS84)
+
+        if hasattr(cyprus_ll.geometry, "union_all"):
+            boundary_ll = cyprus_ll.geometry.union_all()
+        else:
+            boundary_ll = cyprus_ll.geometry.unary_union
+
+        if not bounds_reasonable_cyprus(boundary_ll):
+            cyprus_ll.geometry = cyprus_ll.geometry.apply(swap_geom_xy)
+
+        cyprus_utm = cyprus_ll.to_crs(CRS_UTM36N)
+
+        if hasattr(cyprus_utm.geometry, "union_all"):
+            boundary_utm = cyprus_utm.geometry.union_all()
+        else:
+            boundary_utm = cyprus_utm.geometry.unary_union
+
+        grid_pts = gpd.GeoDataFrame(
+            geometry=gpd.points_from_xy(grid_x_m.ravel(), grid_y_m.ravel()),
+            crs=CRS_UTM36N
+        )
+        geo_mask = grid_pts.geometry.within(boundary_utm).values.reshape(grid_x_m.shape)
+
+    except Exception as e:
+        print(f"⚠️ Cyprus grid preparation failed: {e}")
+        return None
+
+    return {
+        "x_min": x_min, "x_max": x_max,
+        "y_min": y_min, "y_max": y_max,
+        "grid_x_m": grid_x_m,
+        "grid_y_m": grid_y_m,
+        "grid_elev": grid_elev,
+        "geo_mask": geo_mask,
+        "cyprus_utm": cyprus_utm,
+    }
+
+
+def make_temp_map_cyprus(df, ctx, out_dir, athens_now, var_col, stable_name, title):
+    """
+    Cyprus Tmin/Tmax map with land-area percentages only
+    (no population raster exists for Cyprus).
+    """
+    if ctx is None or df is None or df.empty or var_col not in df.columns:
+        print(f"❌ No Cyprus {var_col} map.")
+        return (None, None)
+
+    tt0 = df.copy()
+    tt0[var_col] = pd.to_numeric(tt0[var_col], errors="coerce")
+    tt0.dropna(subset=[var_col, "Latitude", "Longitude"], inplace=True)
+    tt0 = tt0[~np.isclose(tt0[var_col].to_numpy(dtype=float), SENTINEL_TEMP, atol=1e-6)]
+    tt0 = tt0[(tt0[var_col] <= TEMP_HARD_MAX) & (tt0[var_col] >= TEMP_HARD_MIN)]
+
+    if tt0.empty:
+        print(f"❌ No valid Cyprus {var_col} data.")
+        return (None, None)
+
+    st_lon = tt0["Longitude"].to_numpy(dtype=float)
+    st_lat = tt0["Latitude"].to_numpy(dtype=float)
+    st_t = tt0[var_col].to_numpy(dtype=float)
+
+    st_x, st_y = WGS_TO_UTM36N.transform(st_lon.tolist(), st_lat.tolist())
+    st_x = np.asarray(st_x, dtype=float)
+    st_y = np.asarray(st_y, dtype=float)
+
+    st_elev = sample_raster_xy(CYPRUS_ALT_TIF_PATH, st_lon, st_lat, input_crs=CRS_WGS84)
+
+    ok = np.isfinite(st_t) & np.isfinite(st_x) & np.isfinite(st_y) & np.isfinite(st_elev)
+    st_t = st_t[ok]
+    st_x = st_x[ok]
+    st_y = st_y[ok]
+    st_elev = st_elev[ok]
+
+    if len(st_t) < 5:
+        print(f"❌ Too few valid Cyprus stations for {var_col}.")
+        return (None, None)
+
+    lapse = fit_lapse_rate_simple(st_t, st_elev)
+    st_t0 = st_t - (lapse * st_elev)
+
+    x_min, x_max = ctx["x_min"], ctx["x_max"]
+    y_min, y_max = ctx["y_min"], ctx["y_max"]
+    grid_x_m = ctx["grid_x_m"]
+    grid_y_m = ctx["grid_y_m"]
+    grid_elev = ctx["grid_elev"]
+    geo_mask = ctx["geo_mask"]
+
+    t0_grid = idw_fast(
+        st_x, st_y, st_t0, grid_x_m, grid_y_m,
+        k=CY_IDW_K, power=CY_IDW_POWER,
+        max_distance=CY_MAX_DISTANCE_M, min_neighbors=CY_MIN_NEIGHBORS
+    )
+    t_grid = t0_grid + (lapse * grid_elev)
+
+    tree = cKDTree(np.c_[st_x, st_y])
+    d, _ = tree.query(np.c_[grid_x_m.ravel(), grid_y_m.ravel()])
+    dist_mask = d.reshape(grid_x_m.shape) <= CY_DISTANCE_MASK_M
+
+    final_mask = geo_mask & dist_mask & np.isfinite(grid_elev)
+
+    out = np.full(grid_x_m.shape, np.nan)
+    out[final_mask] = t_grid[final_mask]
+
+    # Land-area percentages. All UTM grid cells have the same area,
+    # so the share of land cells equals the share of land area.
+    mapped_mask = final_mask & np.isfinite(out)
+    land_cells = max(int(np.sum(geo_mask)), 1)
+
+    def land_pct(cond):
+        return 100.0 * float(np.sum(mapped_mask & cond)) / land_cells
+
+    def fmt_pct(pct_value, observed):
+        if pct_value < 0.1 and (pct_value > 0.0 or observed):
+            return "<0,1%"
+        return f"{pct_value:.1f}%".replace(".", ",")
+
+    station_vals = tt0[var_col]
+
+    with np.errstate(invalid="ignore"):
+        checks = [("<0°C", out < 0.0, station_vals < 0.0)]
+        if var_col == "TMin":
+            checks.append((">20°C", out > 20.0, station_vals > 20.0))
+        else:
+            for thr in (30.0, 37.0, 40.0):
+                checks.append((f">{thr:.0f}°C", out > thr, station_vals > thr))
+
+    stat_lines = []
+    for label, grid_cond, station_cond in checks:
+        pct_text = fmt_pct(land_pct(grid_cond), bool(station_cond.any()))
+        if pct_text != "0,0%":
+            stat_lines.append(f"{label}: {pct_text}")
+
+    fig, ax = plt.subplots(figsize=(10, 10), dpi=300)
+    img = ax.imshow(
+        ma.masked_invalid(out),
+        extent=(x_min, x_max, y_min, y_max),
+        origin="lower",
+        cmap=TEMP_CMAP,
+        norm=TEMP_NORM,
+        alpha=0.95
+    )
+
+    ctx["cyprus_utm"].boundary.plot(ax=ax, color="black", linewidth=0.6)
+
+    ax.set_xlim(x_min, x_max)
+    ax.set_ylim(y_min, y_max)
+    ax.set_aspect("equal", adjustable="box")
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=6))
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=6))
+
+    def fmt_lon(x, pos):
+        lon, _lat = UTM36N_TO_WGS.transform(x, y_min)
+        return f"{lon:.2f}"
+
+    def fmt_lat(y, pos):
+        _lon, lat = UTM36N_TO_WGS.transform(x_min, y)
+        return f"{lat:.2f}"
+
+    ax.xaxis.set_major_formatter(FuncFormatter(fmt_lon))
+    ax.yaxis.set_major_formatter(FuncFormatter(fmt_lat))
+    ax.set_xlabel("Γεωγρ. μήκος (°)", fontsize=12)
+    ax.set_ylabel("Γεωγρ. πλάτος (°)", fontsize=12)
+
+    add_temp_contours_egsa(ax, grid_x_m, grid_y_m, out)
+    temp_colorbar_regional(fig, ax, img)
+
+    ax.set_title(title, fontsize=16, pad=10)
+
+    occupied_disclaimer = (
+        "Δεδομένα από τα κατεχόμενα τμήματα της Κύπρου χρησιμοποιούνται\n"
+        "μόνο για μετεωρολογικούς σκοπούς, χωρίς αναγνώριση καθεστώτος,\n"
+        "σύμφωνα με τα Ψηφίσματα 541 και 550 του ΣΑ/ΟΗΕ."
+    )
+    ax.text(
+        0.01, 0.99, occupied_disclaimer,
+        transform=ax.transAxes,
+        fontsize=5.8, color="black",
+        ha="left", va="top",
+        bbox=dict(facecolor="none", edgecolor="none", boxstyle="round,pad=0.2"),
+        path_effects=[pe.withStroke(linewidth=1.8, foreground="white")],
+        zorder=30
+    )
+
+    # Range and land percentages, bottom right (open sea).
+    if np.any(np.isfinite(out)):
+        display_min = float(np.nanmin(out))
+        display_max = float(np.nanmax(out))
+
+        if var_col == "TMax":
+            display_max = max(display_max, float(station_vals.max()))
+
+        stats_text = (
+            "Εύρος θερμοκρασιών στην ξηρά:\n"
+            f"{display_min:.1f} έως {display_max:.1f}°C"
+        ).replace(".", ",")
+
+        if stat_lines:
+            stats_text += "\n\nΠοσοστό έκτασης:\n" + "\n".join(stat_lines)
+
+        ax.text(
+            0.99, 0.01, stats_text,
+            transform=ax.transAxes,
+            ha="right", va="bottom",
+            fontsize=8.2, color="black",
+            bbox=dict(facecolor="none", edgecolor="none", boxstyle="round,pad=0.2"),
+            path_effects=[pe.withStroke(linewidth=2.4, foreground="white")],
+            zorder=30
+        )
+
+    ax.text(
+        0.01, 0.01, stamp_text(athens_now),
+        transform=ax.transAxes, fontsize=9, color="black",
+        ha="left", va="bottom",
+        bbox=dict(facecolor="none", edgecolor="none", boxstyle="round,pad=0.3"),
+        path_effects=[pe.withStroke(linewidth=2.0, foreground="white")]
+    )
+
+    main_path = save_stable(fig, out_dir, stable_name)
+    plt.close(fig)
+
+    print(f"✅ Saved: {main_path}")
+    return main_path, None
 
 # =========================
 # MAIN
@@ -2244,6 +2593,7 @@ def main():
         print(list(data.columns))
         raise SystemExit(1)
 
+    raw_data = data.copy()
     data = prepare_base_data(data)
 
     athens_now = datetime.now(ZoneInfo("Europe/Athens"))
@@ -2252,6 +2602,15 @@ def main():
     if today_data.empty:
         print("❌ No data after midnight filter.")
         return
+
+    # Cyprus rows are removed by the <=30°E filter above,
+    # so build a separate Cyprus-only dataset.
+    cyprus_base = prepare_base_data(raw_data, max_lon=CY_LON_MAX)
+    cyprus_base = cyprus_base[
+        cyprus_base["Longitude"].between(CY_LON_MIN, CY_LON_MAX)
+        & cyprus_base["Latitude"].between(CY_LAT_MIN, CY_LAT_MAX)
+    ]
+    cyprus_today = prepare_today_data(cyprus_base, athens_now)
 
     greece = gpd.read_file(GEOJSON_PATH)
     if greece.crs is None:
@@ -2274,6 +2633,22 @@ def main():
     # Regional static grids, calculated once and reused by regional maps.
     regional_contexts = prepare_region_contexts(greece)
     attica_ctx = regional_contexts["attica"]
+    
+    # Cyprus Tmin/Tmax: many stations use midnight-to-midnight days, but the
+    # official ones (dom.org.cy and stations in the occupied areas) use 18Z-18Z.
+    # Only make the Cyprus maps between local midnight and 18:00 UTC.
+    # (Cyprus and Greece use the same local time all year.)
+    cyprus_cutoff_utc = datetime(
+        athens_now.year, athens_now.month, athens_now.day,
+        18, 0, tzinfo=ZoneInfo("UTC")
+    )
+    cyprus_window_open = athens_now < cyprus_cutoff_utc
+
+    if cyprus_window_open:
+        cyprus_ctx = prepare_cyprus_context()
+    else:
+        cyprus_ctx = None
+        print("ℹ️ After 18:00 UTC: Cyprus maps skipped until local midnight.")
 
     # -------- Rain --------
     rain_input = prepare_rain_data(today_data, athens_now.date())
@@ -2286,7 +2661,10 @@ def main():
 
     # -------- Temperature-family input (for both Tmin and Tmax) --------
     temp_input = prepare_temp_data(today_data, athens_now.date())
-
+    cyprus_temp_input = (
+        prepare_temp_data(cyprus_today, athens_now.date())
+        if not cyprus_today.empty else cyprus_today
+    )
     # -------- Tmin --------
     tmin_dir = os.path.join(BASE_DIR, "TminMaps")
     tmin_main, _ = make_temp_map_national(
@@ -2308,6 +2686,13 @@ def main():
         var_col="TMin",
         stable_name="tmin_attica.png",
         title=attica_ctx["region"]["title_tmin"]
+    )
+
+    tmin_cyprus, _ = make_temp_map_cyprus(
+        cyprus_temp_input, cyprus_ctx, tmin_dir, athens_now,
+        var_col="TMin",
+        stable_name="tmin_cyprus.png",
+        title="Ελάχιστη θερμοκρασία Κύπρου (προσαρμογή υψομέτρου)"
     )
 
     # -------- Tmax --------
@@ -2337,15 +2722,24 @@ def main():
         title=attica_ctx["region"]["title_tmax"]
     )
 
+
+    tmax_cyprus, _ = make_temp_map_cyprus(
+        cyprus_temp_input, cyprus_ctx, tmax_dir, athens_now,
+        var_col="TMax",
+        stable_name="tmax_cyprus.png",
+        title="Μέγιστη θερμοκρασία Κύπρου (προσαρμογή υψομέτρου)"
+    )
+
     # -------- Upload stable filenames only --------
     uploads = [
         (rain_main, "todayrain.png"),
         (tmin_main, "tmin.png"),
         (tmin_attica, "tmin_attica.png"),
+        (tmin_cyprus, "tmin_cyprus.png"),
         (tmax_main, "tmax.png"),
         (tmax_attica, "tmax_attica.png"),
+        (tmax_cyprus, "tmax_cyprus.png"),
     ]
-
     try:
         upload_all_to_ftp(uploads)
     except Exception as e:
