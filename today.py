@@ -131,17 +131,17 @@ AT_LON_MIN, AT_LON_MAX = 22.7, 25.0
 AT_LAT_MIN, AT_LAT_MAX = 37.5, 38.7
 AT_N = 300
 
-CR_LON_MIN, CR_LON_MAX = 23.37, 26.4
-CR_LAT_MIN, CR_LAT_MAX = 34.7, 35.78
-CR_N = 300
+# CR_LON_MIN, CR_LON_MAX = 23.37, 26.4
+# CR_LAT_MIN, CR_LAT_MAX = 34.7, 35.78
+# CR_N = 300
 
-NE_LON_MIN, NE_LON_MAX = 22.0, 26.6
-NE_LAT_MIN, NE_LAT_MAX = 39.7, 41.8
-NE_N = 300
+# NE_LON_MIN, NE_LON_MAX = 22.0, 26.6
+# NE_LAT_MIN, NE_LAT_MAX = 39.7, 41.8
+# NE_N = 300
 
-SW_LON_MIN, SW_LON_MAX = 20.0, 24.0
-SW_LAT_MIN, SW_LAT_MAX = 36.0, 39.0
-SW_N = 300
+# SW_LON_MIN, SW_LON_MAX = 20.0, 24.0
+# SW_LAT_MIN, SW_LAT_MAX = 36.0, 39.0
+# SW_N = 300
 
 # Cyprus (UTM 36N, same approach as tnow.py)
 CY_LON_MIN, CY_LON_MAX = 32.0, 34.9
@@ -172,33 +172,33 @@ REGIONS = [
         "lat_min": AT_LAT_MIN, "lat_max": AT_LAT_MAX,
         "n": AT_N,
     },
-    {
-        "key": "negreece",
-        "title_rain": "Σωρευτικός υετός ημέρας ΒΑ Ελλάδας",
-        "title_tmin": "Ελάχιστη θερμοκρασία ΒΑ Ελλάδας (προσαρμογή υψομέτρου)",
-        "title_tmax": "Μέγιστη θερμοκρασία ΒΑ Ελλάδας (προσαρμογή υψομέτρου)",
-        "lon_min": NE_LON_MIN, "lon_max": NE_LON_MAX,
-        "lat_min": NE_LAT_MIN, "lat_max": NE_LAT_MAX,
-        "n": NE_N,
-    },
-    {
-        "key": "swgreece",
-        "title_rain": "Σωρευτικός υετός ημέρας ΝΔ Ελλάδας",
-        "title_tmin": "Ελάχιστη θερμοκρασία ΝΔ Ελλάδας (προσαρμογή υψομέτρου)",
-        "title_tmax": "Μέγιστη θερμοκρασία ΝΔ Ελλάδας (προσαρμογή υψομέτρου)",
-        "lon_min": SW_LON_MIN, "lon_max": SW_LON_MAX,
-        "lat_min": SW_LAT_MIN, "lat_max": SW_LAT_MAX,
-        "n": SW_N,
-    },
-    {
-        "key": "crete",
-        "title_rain": "Σωρευτικός υετός ημέρας Κρήτης",
-        "title_tmin": "Ελάχιστη θερμοκρασία Κρήτης (προσαρμογή υψομέτρου)",
-        "title_tmax": "Μέγιστη θερμοκρασία Κρήτης (προσαρμογή υψομέτρου)",
-        "lon_min": CR_LON_MIN, "lon_max": CR_LON_MAX,
-        "lat_min": CR_LAT_MIN, "lat_max": CR_LAT_MAX,
-        "n": CR_N,
-    },
+#    {
+#        "key": "negreece",
+#        "title_rain": "Σωρευτικός υετός ημέρας ΒΑ Ελλάδας",
+#        "title_tmin": "Ελάχιστη θερμοκρασία ΒΑ Ελλάδας (προσαρμογή υψομέτρου)",
+#        "title_tmax": "Μέγιστη θερμοκρασία ΒΑ Ελλάδας (προσαρμογή υψομέτρου)",
+#        "lon_min": NE_LON_MIN, "lon_max": NE_LON_MAX,
+#        "lat_min": NE_LAT_MIN, "lat_max": NE_LAT_MAX,
+#        "n": NE_N,
+#    },
+#    {
+#        "key": "swgreece",
+#        "title_rain": "Σωρευτικός υετός ημέρας ΝΔ Ελλάδας",
+#        "title_tmin": "Ελάχιστη θερμοκρασία ΝΔ Ελλάδας (προσαρμογή υψομέτρου)",
+#        "title_tmax": "Μέγιστη θερμοκρασία ΝΔ Ελλάδας (προσαρμογή υψομέτρου)",
+#        "lon_min": SW_LON_MIN, "lon_max": SW_LON_MAX,
+#        "lat_min": SW_LAT_MIN, "lat_max": SW_LAT_MAX,
+#        "n": SW_N,
+#    },
+#    {
+#        "key": "crete",
+#        "title_rain": "Σωρευτικός υετός ημέρας Κρήτης",
+#        "title_tmin": "Ελάχιστη θερμοκρασία Κρήτης (προσαρμογή υψομέτρου)",
+#        "title_tmax": "Μέγιστη θερμοκρασία Κρήτης (προσαρμογή υψομέτρου)",
+#        "lon_min": CR_LON_MIN, "lon_max": CR_LON_MAX,
+#        "lat_min": CR_LAT_MIN, "lat_max": CR_LAT_MAX,
+#        "n": CR_N,
+#    },
 ]
 
 HEADERS = {
