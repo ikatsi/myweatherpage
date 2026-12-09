@@ -157,6 +157,11 @@ CY_MAX_DISTANCE_M = 40_000
 CY_MIN_NEIGHBORS = 3
 CY_DISTANCE_MASK_M = 40_000
 
+# Karpasia: no stations nearby, so a longer search radius is allowed there only
+CY_KARPASIA_LON_MIN = 34.0
+CY_KARPASIA_LAT_MIN = 35.3
+CY_KARPASIA_MAX_DISTANCE_M = 100_000
+
 REGIONS = [
     {
         "key": "attica",
@@ -2445,9 +2450,26 @@ def make_temp_map_cyprus(df, ctx, out_dir, athens_now, var_col, stable_name, tit
     )
     t_grid = t0_grid + (lapse * grid_elev)
 
+    # Karpasia box only: fill cells left empty by the 40 km limit,
+    # using a longer search radius. The rest of Cyprus is unchanged.
+    g_lon, g_lat = UTM36N_TO_WGS.transform(grid_x_m.ravel(), grid_y_m.ravel())
+    karpasia = (
+        (np.asarray(g_lon) > CY_KARPASIA_LON_MIN)
+        & (np.asarray(g_lat) > CY_KARPASIA_LAT_MIN)
+    ).reshape(grid_x_m.shape)
+
+    t0_wide = idw_fast(
+        st_x, st_y, st_t0, grid_x_m, grid_y_m,
+        k=CY_IDW_K, power=CY_IDW_POWER,
+        max_distance=CY_KARPASIA_MAX_DISTANCE_M, min_neighbors=CY_MIN_NEIGHBORS
+    )
+    fill = karpasia & ~np.isfinite(t_grid)
+    t_grid[fill] = t0_wide[fill] + (lapse * grid_elev[fill])
+
     tree = cKDTree(np.c_[st_x, st_y])
     d, _ = tree.query(np.c_[grid_x_m.ravel(), grid_y_m.ravel()])
-    dist_mask = d.reshape(grid_x_m.shape) <= CY_DISTANCE_MASK_M
+    d = d.reshape(grid_x_m.shape)
+    dist_mask = (d <= CY_DISTANCE_MASK_M) | (karpasia & (d <= CY_KARPASIA_MAX_DISTANCE_M))
 
     final_mask = geo_mask & dist_mask & np.isfinite(grid_elev)
 
