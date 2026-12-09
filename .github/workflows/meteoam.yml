@@ -33,70 +33,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up environment and assets
+        uses: ./.github/actions/setup
         with:
-          python-version: "3.11"
-
-      - name: Cache pip
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-meteoam-${{ hashFiles('**/requirements.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-meteoam-
-
-      - name: Install system packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            gdal-bin \
-            libgdal-dev \
-            libproj-dev \
-            proj-data \
-            proj-bin \
-            libgeos-dev \
-            libopenjp2-7 \
-            libopenjp2-7-dev \
-            libspatialindex-dev \
-            libnetcdf-dev \
-            netcdf-bin \
-            openssl
-
-      - name: Install Python deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Verify required files exist
-        run: |
-          test -f meteoam.py || { echo "meteoam.py missing"; exit 1; }
-          test -f requirements.txt || { echo "requirements.txt missing"; exit 1; }
-          test -f greece.geojson.enc || { echo "greece.geojson.enc missing"; exit 1; }
-          test -f altitude.zip.enc || { echo "altitude.zip.enc missing"; exit 1; }
-
-      - name: Decrypt greece.geojson if needed
-        if: ${{ hashFiles('greece.geojson') == '' }}
-        run: |
-          test -f greece.geojson.enc || { echo "greece.geojson.enc missing"; exit 1; }
-          test -n "${GEOJSON_PASS}" || { echo "GEOJSON_PASS not set"; exit 1; }
-          openssl enc -d -aes-256-cbc -pbkdf2 \
-            -in greece.geojson.enc \
-            -out greece.geojson \
-            -pass pass:"${GEOJSON_PASS}"
-
-      - name: Decrypt + unzip DEM bundle if needed
-        if: ${{ hashFiles('GRC_alt.vrt') == '' }}
-        run: |
-          test -f altitude.zip.enc || { echo "altitude.zip.enc missing"; exit 1; }
-          test -n "${GEOJSON_PASS}" || { echo "GEOJSON_PASS not set"; exit 1; }
-          openssl enc -d -aes-256-cbc -pbkdf2 \
-            -in altitude.zip.enc \
-            -out altitude.zip \
-            -pass pass:"${GEOJSON_PASS}"
-          unzip -o altitude.zip
-          rm -f altitude.zip
-          test -f GRC_alt.vrt || { echo "GRC_alt.vrt missing after unzip"; exit 1; }
+          requirements: requirements.txt
 
       - name: Run meteoam.py
         run: |
