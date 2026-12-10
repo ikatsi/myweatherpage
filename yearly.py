@@ -690,22 +690,27 @@ TEMP_VMAX = 45.0
 
 
 def build_shared_temp_cmap_norm():
+    # Perceptually even scale (Dec 2026): every 1 °C step changes the colour
+    # by about the same visible amount; lightness rises to pale yellow at
+    # ~20 °C, then falls. 0 °C is marked by the thick contour, not by colour.
+    # Keep identical in tnow.py, today.py, monthly.py, yearly.py and
+    # the site's temp_colors.php.
     anchors = [
-        (-25.0, "#0b1d5c"),
-        (-18.0, "#123b8a"),
-        (-12.0, "#1f63c6"),
-        (-6.0,  "#2f8fe6"),
-        (-2.0,  "#44b6ff"),
-        (0.0,   "#2b7bff"),
-        (3.0,   "#2fb8d6"),
-        (7.0,   "#2fc4a0"),
-        (12.0,  "#34c759"),
-        (18.0,  "#b7dd2a"),
-        (24.0,  "#ffe11a"),
-        (30.0,  "#ff9a1a"),
-        (35.0,  "#ff4d1a"),
-        (40.0,  "#d1166f"),
-        (45.0,  "#6a00a8"),
+        (-25.0, "#1f0150"),  # deep violet
+        (-20.0, "#272571"),
+        (-15.0, "#2a4591"),  # indigo blue
+        (-10.0, "#2a66ae"),
+        (-5.0,  "#2888c8"),  # blue
+        (0.0,   "#1daada"),  # cyan-blue
+        (5.0,   "#07cbda"),  # cyan
+        (10.0,  "#51e2b6"),  # aqua-mint
+        (15.0,  "#a3e57c"),  # light green
+        (20.0,  "#e4d23b"),  # yellow
+        (25.0,  "#fdad26"),  # amber
+        (30.0,  "#fc8239"),  # orange
+        (35.0,  "#e65a4b"),  # red-orange
+        (40.0,  "#c1375a"),  # crimson
+        (45.0,  "#961367"),  # magenta (extreme heat)
     ]
     vals = np.array([v for v, _ in anchors], dtype=float)
     cols = [c for _, c in anchors]
