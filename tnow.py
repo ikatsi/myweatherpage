@@ -28,6 +28,7 @@
 import os
 import time
 import shutil
+import json
 import subprocess, zipfile
 import builtins
 import warnings
@@ -884,15 +885,90 @@ def _temp_colorbar(ax, img):
     ticks = [-25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 45]
     cbar = plt.colorbar(img, ax=ax, orientation="vertical", extend="both")
     cbar.set_ticks(ticks)
-    cbar.set_label("Θερμοκρασία (°C)", fontsize=12)
+    cbar.set_label("°C", fontsize=12)
     return cbar
 
 
-def save_with_timestamp(fig, out_dir: str, out_name: str, athens_now: datetime):
+# The maps carry no words, so the same PNG serves the Greek and the Turkish pages.
+# What they used to print (title, axis titles, "made for e-kairos.gr" and time, the Greece
+# stats box) goes to a JSON next to each PNG: tnow.png -> tnow.json.
+MAP_JSON_SCHEMA = 1
+
+# Latest observation time used, set in main(): {"greece": iso, "cyprus": iso}
+DATA_UNTIL = {}
+
+
+def iso_athens(dtval):
+    """Athens time as ISO 8601 with offset, or None."""
+    if dtval is None:
+        return None
+    try:
+        ts = pd.to_datetime(dtval)
+        if pd.isna(ts):
+            return None
+        if ts.tzinfo is None:
+            ts = ts.tz_localize("Europe/Athens", ambiguous="NaT", nonexistent="NaT")
+        else:
+            ts = ts.tz_convert("Europe/Athens")
+        if pd.isna(ts):
+            return None
+        return ts.isoformat(timespec="minutes")
+    except Exception:
+        return None
+
+
+def strip_map_words(fig) -> None:
+    """
+    Removes every word from the figure before it is saved: titles, axis titles and any text
+    with letters in it (the "made for" line and time). Numbers stay: axis ticks, contour
+    labels and the colour bar, whose label is just "°C".
+    """
+    for t in list(fig.texts):
+        if any(ch.isalpha() for ch in t.get_text()):
+            t.remove()
+    for a in fig.axes:
+        for loc in ("center", "left", "right"):
+            a.set_title("", loc=loc)
+        a.set_xlabel("")
+        a.set_ylabel("°C" if "°C" in a.get_ylabel() else "")
+        for t in list(a.texts):
+            if any(ch.isalpha() for ch in t.get_text()):
+                t.remove()
+
+
+def write_map_json(png_path: str, meta: dict) -> str:
+    json_path = os.path.splitext(png_path)[0] + ".json"
+    out = dict(meta)
+    out["image"] = os.path.basename(png_path)
+    tmp = json_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, json_path)
+    print("✅ Saved:", json_path)
+    return json_path
+
+
+def save_with_timestamp(fig, out_dir: str, out_name: str, athens_now: datetime, stats: dict = None):
     os.makedirs(out_dir, exist_ok=True)
 
     main_path = os.path.join(out_dir, out_name)
+    strip_map_words(fig)
     fig.savefig(main_path, dpi=300, bbox_inches="tight")
+
+    region = os.path.splitext(out_name)[0].replace("tnow_", "", 1)
+    if region == "tnow":
+        region = "greece"
+    meta = {
+        "schema": MAP_JSON_SCHEMA,
+        "map": "tnow",
+        "region": region,
+        "created": athens_now.isoformat(timespec="minutes"),
+        "data_until": DATA_UNTIL.get("cyprus" if region == "cyprus" else "greece"),
+        "unit": "°C",
+    }
+    if stats:
+        meta["stats"] = stats
+    write_map_json(main_path, meta)
     ts = athens_now.strftime("%Y%m%d_%H%M")
     root, ext = os.path.splitext(out_name)
     ts_path = os.path.join(out_dir, f"{root}_{ts}{ext}")
@@ -1239,6 +1315,36 @@ def make_tnow_greece_wgs(df, greece_gdf_wgs, dem_path, athens_now):
 
     ax.set_title("Τρέχουσα θερμοκρασία (προσαρμογή υψομέτρου)", fontsize=16)
 
+    # The stats box is no longer drawn: its figures go to tnow.json as numbers.
+    # The page formats them (comma decimals) and shows "<0,1%" where `below_display_floor` is set.
+    def _pop(v, text):
+        return None if text == "–" else round(float(v), 2)
+
+    greece_stats = {
+        "coverage_pct": round(float(coverage_pct), 1),
+        "thresholds": [
+            {"key": "below_0", "op": "<", "c": 0,
+             "area_pct": round(float(pct_below_0), 2), "area_text_was": pct_below_0_text,
+             "population_pct": _pop(pct_population_below_0, pct_population_below_0_text),
+             "show": bool(pct_below_0_text != "0,0%" or pct_population_below_0 > 0.0)},
+            {"key": "above_30", "op": ">", "c": 30,
+             "area_pct": round(float(pct_above_30), 2), "area_text_was": pct_above_30_text,
+             "population_pct": _pop(pct_population_above_30, pct_population_above_30_text),
+             "show": bool(pct_above_30_text != "0,0%" or pct_population_above_30 > 0.0)},
+            {"key": "above_37", "op": ">", "c": 37,
+             "area_pct": round(float(pct_above_37), 2), "area_text_was": pct_above_37_text,
+             "population_pct": _pop(pct_population_above_37, pct_population_above_37_text),
+             "show": bool(pct_above_37_text != "0,0%" or pct_population_above_37 > 0.0)},
+            {"key": "above_40", "op": ">", "c": 40,
+             "area_pct": round(float(pct_above_40), 2), "area_text_was": pct_above_40_text,
+             "population_pct": _pop(pct_population_above_40, pct_population_above_40_text),
+             "show": bool(pct_above_40_text != "0,0%" or pct_population_above_40 > 0.0)},
+        ],
+    }
+    for th in greece_stats["thresholds"]:
+        # "<0,1%" on the old map: below 0.1% but the threshold was really crossed
+        th["below_display_floor"] = th.pop("area_text_was") == "<0,1%"
+
     if interp_min is not None and interp_max is not None:
         display_min = interp_min
         display_max = interp_max
@@ -1255,53 +1361,8 @@ def make_tnow_greece_wgs(df, greece_gdf_wgs, dem_path, athens_now):
             if np.isfinite(actual_station_max):
                 display_max = max(display_max, actual_station_max)
 
-        stat_lines = []
-
-        if pct_below_0_text != "0,0%" or pct_population_below_0 > 0.0:
-            stat_lines.append(
-                f"<0°C: {pct_below_0_text} | "
-                f"{pct_population_below_0_text}"
-            )
-
-        if pct_above_30_text != "0,0%" or pct_population_above_30 > 0.0:
-            stat_lines.append(
-                f">30°C: {pct_above_30_text} | "
-                f"{pct_population_above_30_text}"
-            )
-
-        if pct_above_37_text != "0,0%" or pct_population_above_37 > 0.0:
-            stat_lines.append(
-                f">37°C: {pct_above_37_text} | "
-                f"{pct_population_above_37_text}"
-            )
-
-        if pct_above_40_text != "0,0%" or pct_population_above_40 > 0.0:
-            stat_lines.append(
-                f">40°C: {pct_above_40_text} | "
-                f"{pct_population_above_40_text}"
-            )
-
-        mm_text = (
-            "Εύρος θερμοκρασιών στην ξηρά:\n"
-            f"{fmt_decimal_comma(display_min, 1)} έως "
-            f"{fmt_decimal_comma(display_max, 1)}°C"
-        )
-
-        if stat_lines:
-            mm_text += (
-                "\n\nΠοσοστό έκτασης | μόνιμου πληθυσμού:\n"
-                + "\n".join(stat_lines)
-            )
-        
-        ax.text(
-            0.01, 0.985, mm_text,
-            transform=ax.transAxes,
-            ha="left", va="top",
-            fontsize=8.2,
-            color="black",
-            bbox=dict(facecolor="none", edgecolor="none", boxstyle="round,pad=0.2"),
-            path_effects=[pe.withStroke(linewidth=3.0, foreground="white")]
-        )
+        greece_stats["land_min_c"] = round(float(display_min), 1)
+        greece_stats["land_max_c"] = round(float(display_max), 1)
 
     ax.set_xlabel("Γεωγρ. μήκος", fontsize=12)
     ax.set_ylabel("Γεωγρ. πλάτος", fontsize=12)
@@ -1314,7 +1375,7 @@ def make_tnow_greece_wgs(df, greece_gdf_wgs, dem_path, athens_now):
         path_effects=[pe.withStroke(linewidth=3.0, foreground="white")]
     )
 
-    main_path, ts_path = save_with_timestamp(fig, OUT_DIR, "tnow.png", athens_now)
+    main_path, ts_path = save_with_timestamp(fig, OUT_DIR, "tnow.png", athens_now, stats=greece_stats)
     plt.close(fig)
 
     print("✅ Saved:", main_path)
@@ -1524,7 +1585,7 @@ def make_tnow_attica_egsa(df, greece_gdf_wgs, dem_path, athens_now):
     cbar = fig.colorbar(img, ax=ax, orientation="vertical", extend="both",
                         fraction=0.035, pad=0.02)
     cbar.set_ticks([-25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 45])
-    cbar.set_label("Θερμοκρασία (°C)", fontsize=12)
+    cbar.set_label("°C", fontsize=12)
 
     ax.set_title("Τρέχουσα θερμοκρασία Αττικής (προσαρμογή υψομέτρου)", fontsize=16, pad=10)
 
@@ -1696,7 +1757,7 @@ def make_tnow_crete_egsa(df, greece_gdf_wgs, dem_path, athens_now):
     cbar = fig.colorbar(img, ax=ax, orientation="vertical", extend="both",
                         fraction=0.035, pad=0.02)
     cbar.set_ticks([-25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 45])
-    cbar.set_label("Θερμοκρασία (°C)", fontsize=12)
+    cbar.set_label("°C", fontsize=12)
 
     ax.set_title("Τρέχουσα θερμοκρασία Κρήτης (προσαρμογή υψομέτρου)", fontsize=16, pad=10)
 
@@ -1867,7 +1928,7 @@ def make_tnow_negreece_egsa(df, greece_gdf_wgs, dem_path, athens_now):
     cbar = fig.colorbar(img, ax=ax, orientation="vertical", extend="both",
                         fraction=0.035, pad=0.02)
     cbar.set_ticks([-25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 45])
-    cbar.set_label("Θερμοκρασία (°C)", fontsize=12)
+    cbar.set_label("°C", fontsize=12)
 
     ax.set_title("Τρέχουσα θερμοκρασία ΒΑ Ελλάδας (προσαρμογή υψομέτρου)", fontsize=16, pad=10)
 
@@ -2058,7 +2119,7 @@ def make_tnow_nwgreece_egsa(df, greece_gdf_wgs, dem_path, athens_now):
         pad=0.02
     )
     cbar.set_ticks([-25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 45])
-    cbar.set_label("Θερμοκρασία (°C)", fontsize=12)
+    cbar.set_label("°C", fontsize=12)
 
     ax.set_title("Τρέχουσα θερμοκρασία Ηπείρου (προσαρμογή υψομέτρου)", fontsize=16, pad=10)
 
@@ -2232,7 +2293,7 @@ def make_tnow_swgreece_egsa(df, greece_gdf_wgs, dem_path, athens_now):
     cbar = fig.colorbar(img, ax=ax, orientation="vertical", extend="both",
                         fraction=0.035, pad=0.02)
     cbar.set_ticks([-25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 45])
-    cbar.set_label("Θερμοκρασία (°C)", fontsize=12)
+    cbar.set_label("°C", fontsize=12)
 
     ax.set_title("Τρέχουσα θερμοκρασία Πελοποννήσου (προσαρμογή υψομέτρου)", fontsize=16, pad=10)
 
@@ -2396,7 +2457,7 @@ def make_tnow_region_egsa(df, greece_gdf_wgs, dem_path, athens_now,
     cbar = fig.colorbar(img, ax=ax, orientation="vertical", extend="both",
                         fraction=0.035, pad=0.02)
     cbar.set_ticks([-25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 45])
-    cbar.set_label("Θερμοκρασία (°C)", fontsize=12)
+    cbar.set_label("°C", fontsize=12)
 
     ax.set_title(title, fontsize=16, pad=10)
 
@@ -2595,29 +2656,12 @@ def make_tnow_cyprus_utm(df, athens_now):
         pad=0.02
     )
     cbar.set_ticks([-25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 45])
-    cbar.set_label("Θερμοκρασία (°C)", fontsize=12)
+    cbar.set_label("°C", fontsize=12)
 
     ax.set_title("Τρέχουσα θερμοκρασία Κύπρου (προσαρμογή υψομέτρου)", fontsize=16, pad=10)
 
-    occupied_disclaimer = (
-        "Δεδομένα από τα κατεχόμενα τμήματα της Κύπρου χρησιμοποιούνται\n"
-        "μόνο για μετεωρολογικούς σκοπούς, χωρίς αναγνώριση καθεστώτος,\n"
-        "σύμφωνα με τα Ψηφίσματα 541 και 550 του ΣΑ/ΟΗΕ."
-    )
-
-    ax.text(
-        0.01, 0.99, occupied_disclaimer,
-        transform=ax.transAxes,
-        fontsize=5.8,
-        color="black",
-        ha="left",
-        va="top",
-        bbox=dict(facecolor="none", edgecolor="none", boxstyle="round,pad=0.2"),
-        path_effects=[pe.withStroke(linewidth=1.8, foreground="white")],
-        zorder=30
-    )
-
-    add_top5_box_cyprus(ax, tt0)
+    # The note on the occupied areas and the cold/hot-5 box are no longer drawn on the map.
+    # The note is shown by the Greek page next to the Cyprus map.
 
     ax.text(
         0.01, 0.01, stamp_text(athens_now),
@@ -2763,6 +2807,9 @@ def main():
         print(f"❌ No usable Cyprus rows after freshness filter (older than {CY_MAX_AGE_MINUTES} minutes).")
 
 
+    DATA_UNTIL["greece"] = iso_athens(data["Datetime"].max()) if not data.empty else None
+    DATA_UNTIL["cyprus"] = iso_athens(cyprus_data["Datetime"].max()) if not cyprus_data.empty else None
+
     greece = gpd.read_file(GEOJSON_PATH)
     if greece.crs is None:
         greece = greece.set_crs(CRS_WGS84)
@@ -2798,13 +2845,17 @@ def main():
     # 4) Greece last
     gr_main, gr_ts = make_tnow_greece_wgs(data, greece, DEM_PATH, athens_now)
 
-    # Upload ONLY the stable filenames, keep timestamped copies local only
+    # Upload ONLY the stable filenames, keep timestamped copies local only.
+    # Each PNG goes before its JSON (tnow.png, then tnow.json).
     for p in [att_main, crete_main, ne_main, nw_main, sw_main, th_main, mk_main, cy_main, gr_main]:
         if p and os.path.exists(p):
-            try:
-                upload_to_ftp(p)
-            except Exception as e:
-                print(f"⚠️ FTP upload failed for {os.path.basename(p)}: {e}")
+            for f in (p, os.path.splitext(p)[0] + ".json"):
+                if not os.path.exists(f):
+                    continue
+                try:
+                    upload_to_ftp(f)
+                except Exception as e:
+                    print(f"⚠️ FTP upload failed for {os.path.basename(f)}: {e}")
 
 if __name__ == "__main__":
     _t0 = perf_counter()
