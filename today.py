@@ -42,6 +42,7 @@ import socket
 import subprocess
 import zipfile
 import builtins
+import json
 from io import StringIO
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -953,11 +954,91 @@ def swap_geom_xy(geom):
 # =========================
 # PLOTTING HELPERS
 # =========================
+# The maps carry no words, so the same PNG serves the Greek and the Turkish pages.
+# Titles, "made for e-kairos.gr" and time, the stats boxes and the top-15 lists are no longer
+# drawn; the figures go to a JSON next to each PNG (tmin.png -> tmin.json) as numbers.
+MAP_JSON_SCHEMA = 1
+RUN_INFO = {}        # set in main(): created, data_until (greece / cyprus)
+PENDING_STATS = {}   # stable_name -> stats dict, filled by the map functions before saving
+
+
+def iso_athens(dtval):
+    """Athens time as ISO 8601 with offset, or None."""
+    if dtval is None:
+        return None
+    try:
+        ts = pd.to_datetime(dtval)
+        if pd.isna(ts):
+            return None
+        if ts.tzinfo is None:
+            ts = ts.tz_localize("Europe/Athens", ambiguous="NaT", nonexistent="NaT")
+        else:
+            ts = ts.tz_convert("Europe/Athens")
+        if pd.isna(ts):
+            return None
+        return ts.isoformat(timespec="minutes")
+    except Exception:
+        return None
+
+
+def strip_map_words(fig) -> None:
+    """
+    Removes every word before saving: titles, axis titles and any text with letters in it.
+    Numbers stay (axis ticks, contour labels); colour bars keep just their unit (°C or mm).
+    """
+    for t in list(fig.texts):
+        if any(ch.isalpha() for ch in t.get_text()):
+            t.remove()
+    for a in fig.axes:
+        for loc in ("center", "left", "right"):
+            a.set_title("", loc=loc)
+        a.set_xlabel("")
+        if a.get_ylabel() not in ("°C", "mm"):
+            a.set_ylabel("")
+        for t in list(a.texts):
+            if any(ch.isalpha() for ch in t.get_text()):
+                t.remove()
+
+
+def threshold_entry(key, op, c, area_pct, area_text, pop_pct=None, pop_text="–", show=True):
+    """One line of the old stats box, as numbers. `*_below_display_floor` = it showed "<0,1%"."""
+    return {
+        "key": key, "op": op, "c": c,
+        "area_pct": None if area_pct is None else round(float(area_pct), 2),
+        "below_display_floor": area_text == "<0,1%",
+        "population_pct": None if pop_text == "–" or pop_pct is None else round(float(pop_pct), 2),
+        "population_below_display_floor": pop_text == "<0,1%",
+        "show": bool(show),
+    }
+
+
 def save_stable(fig, out_dir: str, out_name: str):
     os.makedirs(out_dir, exist_ok=True)
 
     main_path = os.path.join(out_dir, out_name)
+    strip_map_words(fig)
     fig.savefig(main_path, dpi=300, bbox_inches="tight")
+
+    stem = os.path.splitext(out_name)[0]                 # e.g. tmin_attica
+    kind, _, region = stem.partition("_")
+    region = region or "greece"
+    meta = {
+        "schema": MAP_JSON_SCHEMA,
+        "map": kind,                                      # todayrain / tmin / tmax
+        "region": region,
+        "created": RUN_INFO.get("created"),
+        "data_until": RUN_INFO.get("data_until_cyprus" if region == "cyprus" else "data_until"),
+        "unit": "mm" if kind == "todayrain" else "°C",
+    }
+    stats = PENDING_STATS.pop(out_name, None)
+    if stats:
+        meta["stats"] = stats
+    json_path = os.path.splitext(main_path)[0] + ".json"
+    meta["image"] = out_name
+    with open(json_path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=1)
+    os.replace(json_path + ".tmp", json_path)
+    print(f"✅ Saved: {json_path}")
     return main_path
     
 def ftps_connect_with_retries(host, user, passwd, attempts=6, base_sleep=5, timeout=60):
@@ -1034,6 +1115,11 @@ def upload_all_to_ftp(files_to_upload):
             print(f"⚠️ FTP upload failed for {remote_name}: {e}")
 
 def add_top5_box(ax, title: str, lines: list, x0=0.99, y0=0.98, font_size=11, two_col_font_size=10.5, force_one_col=False, title_font_size=12):
+    """Top-15 / bottom-15 lists are no longer drawn on the maps (they had words in them)."""
+    return
+
+
+def _old_add_top5_box(ax, title: str, lines: list, x0=0.99, y0=0.98, font_size=11, two_col_font_size=10.5, force_one_col=False, title_font_size=12):
     header = ax.text(
         x0, y0, title,
         transform=ax.transAxes, ha="right", va="top",
@@ -1080,6 +1166,8 @@ def add_top5_box(ax, title: str, lines: list, x0=0.99, y0=0.98, font_size=11, tw
 
 
 def draw_rank_markers(ax, df5: pd.DataFrame, lon_col="Longitude", lat_col="Latitude"):
+    """Rank numbers for the top-15 lists: no longer drawn, the lists are gone."""
+    return
     for rank, (_, r) in enumerate(df5.iterrows(), start=1):
         try:
             lon = float(r[lon_col])
@@ -1218,7 +1306,7 @@ def temp_colorbar_national(ax, img):
     ticks = [-25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 45]
     cbar = plt.colorbar(img, ax=ax, orientation="vertical", extend="both")
     cbar.set_ticks(ticks)
-    cbar.set_label("Θερμοκρασία (°C)", fontsize=12)
+    cbar.set_label("°C", fontsize=12)
     return cbar
 
 
@@ -1226,7 +1314,7 @@ def temp_colorbar_regional(fig, ax, img):
     cbar = fig.colorbar(img, ax=ax, orientation="vertical", extend="both",
                         fraction=0.035, pad=0.02)
     cbar.set_ticks([-25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 45])
-    cbar.set_label("Θερμοκρασία (°C)", fontsize=12)
+    cbar.set_label("°C", fontsize=12)
     return cbar
 
 
@@ -1450,11 +1538,16 @@ def make_todayrain_map_national(df, greece_gdf, grid_x, grid_y, geo_mask,
 
     cbar = plt.colorbar(img, ax=ax, orientation="vertical", boundaries=bounds, extend="max")
     cbar.set_ticks([0, 0.1, 0.2, 5, 10, 20, 30, 50, 75, 100, 150, 200])
-    cbar.set_label("Σωρευτικός υετός (mm)", fontsize=12)
+    cbar.set_label("mm", fontsize=12)
 
     ax.set_title(title, fontsize=16)
     ax.set_xlabel("Γεωγρ. μήκος", fontsize=12)
     ax.set_ylabel("Γεωγρ. πλάτος", fontsize=12)
+
+    PENDING_STATS[stable_name] = {
+        "coverage_pct": round(float(coverage_pct), 1),
+        "rain_area_pct": round(float(rain_area_pct), 1),   # land with >=0.1 mm today
+    }
 
     rain_text = (
         "Ποσοστό έκτασης επικράτειας\n"
@@ -1637,6 +1730,7 @@ def make_temp_map_national(df, greece_gdf, grid_x, grid_y, geo_mask,
         pct_population_above_20_text = "–"
 
         # Calculate the population living in areas where interpolated Tmin is <0°C.
+        pct_population_below_0 = 0.0
         pct_population_below_0_text = "–"
 
         try:
@@ -1708,6 +1802,13 @@ def make_temp_map_national(df, greece_gdf, grid_x, grid_y, geo_mask,
             "Ποσοστό έκτασης | μόνιμου πληθυσμού:\n"
             + "\n".join(tmin_stat_lines)
         )
+        today_thresholds = [
+            threshold_entry("below_0", "<", 0, pct_below_0, pct_below_0_text,
+                            pct_population_below_0, pct_population_below_0_text, show=True),
+            threshold_entry("above_20", ">", 20, pct_above_20, pct_above_20_text,
+                            pct_population_above_20, pct_population_above_20_text,
+                            show=(pct_above_20 > 0.0 or pct_population_above_20 > 0.0)),
+        ]
         print(f"ℹ️ {var_col} area <0°C: {pct_below_0:.1f}% of Greece")
     else:
         pct_below_0 = pct_area_below(0.0)
@@ -1907,6 +2008,21 @@ def make_temp_map_national(df, greece_gdf, grid_x, grid_y, geo_mask,
                 f"{pct_population_above_40_text}"
             )
 
+        today_thresholds = [
+            threshold_entry("below_0", "<", 0, pct_below_0, pct_below_0_text,
+                            pct_population_below_0, pct_population_below_0_text,
+                            show=(pct_below_0 > 0.0 or pct_population_below_0 > 0.0)),
+            threshold_entry("above_30", ">", 30, pct_above_30, pct_above_30_text,
+                            pct_population_above_30, pct_population_above_30_text,
+                            show=(pct_above_30_text != "0,0%" or pct_population_above_30 > 0.0)),
+            threshold_entry("above_37", ">", 37, pct_above_37, pct_above_37_text,
+                            pct_population_above_37, pct_population_above_37_text,
+                            show=(pct_above_37_text != "0,0%" or pct_population_above_37 > 0.0)),
+            threshold_entry("above_40", ">", 40, pct_above_40, pct_above_40_text,
+                            pct_population_above_40, pct_population_above_40_text,
+                            show=(pct_above_40_text != "0,0%" or pct_population_above_40 > 0.0)),
+        ]
+
         if tmax_stat_lines:
             stats_text = (
                 "Ποσοστό έκτασης | μόνιμου πληθυσμού:\n"
@@ -1949,6 +2065,13 @@ def make_temp_map_national(df, greece_gdf, grid_x, grid_y, geo_mask,
 
             if np.isfinite(actual_station_max):
                 display_max = max(display_max, actual_station_max)
+
+        PENDING_STATS[stable_name] = {
+            "coverage_pct": round(float(coverage_pct), 1),
+            "land_min_c": round(float(display_min), 1),
+            "land_max_c": round(float(display_max), 1),
+            "thresholds": today_thresholds,
+        }
 
         left_text = (
             "Εύρος θερμοκρασιών στην ξηρά:\n"
@@ -2184,7 +2307,7 @@ def make_todayrain_region_egsa(df, ctx, out_dir, athens_now):
     cbar = fig.colorbar(img, ax=ax, orientation="vertical", boundaries=bounds, extend="max",
                         fraction=0.035, pad=0.02)
     cbar.set_ticks([0, 0.1, 0.2, 5, 10, 20, 30, 50, 75, 100, 150, 200])
-    cbar.set_label("Σωρευτικός υετός (mm)", fontsize=12)
+    cbar.set_label("mm", fontsize=12)
 
     ax.set_title(region["title_rain"], fontsize=16, pad=10)
 
@@ -2505,10 +2628,15 @@ def make_temp_map_cyprus(df, ctx, out_dir, athens_now, var_col, stable_name, tit
                 checks.append((f">{thr:.0f}°C", out > thr, station_vals > thr))
 
     stat_lines = []
+    cyprus_thresholds = []
     for label, grid_cond, station_cond in checks:
-        pct_text = fmt_pct(land_pct(grid_cond), bool(station_cond.any()))
+        pct_value = land_pct(grid_cond)
+        pct_text = fmt_pct(pct_value, bool(station_cond.any()))
         if pct_text != "0,0%":
             stat_lines.append(f"{label}: {pct_text}")
+        op, c = label[0], int(label[1:].replace("°C", ""))
+        key = ("below_" if op == "<" else "above_") + str(c)
+        cyprus_thresholds.append(threshold_entry(key, op, c, pct_value, pct_text, show=(pct_text != "0,0%")))
 
     fig, ax = plt.subplots(figsize=(10, 10), dpi=300)
     img = ax.imshow(
@@ -2568,6 +2696,12 @@ def make_temp_map_cyprus(df, ctx, out_dir, athens_now, var_col, stable_name, tit
 
         if var_col == "TMax":
             display_max = max(display_max, float(station_vals.max()))
+
+        PENDING_STATS[stable_name] = {
+            "land_min_c": round(float(display_min), 1),
+            "land_max_c": round(float(display_max), 1),
+            "thresholds": cyprus_thresholds,
+        }
 
         stats_text = (
             "Εύρος θερμοκρασιών στην ξηρά:\n"
@@ -2643,6 +2777,11 @@ def main():
         & cyprus_base["Latitude"].between(CY_LAT_MIN, CY_LAT_MAX)
     ]
     cyprus_today = prepare_today_data(cyprus_base, athens_now)
+
+    RUN_INFO["created"] = athens_now.isoformat(timespec="minutes")
+    RUN_INFO["data_until"] = iso_athens(today_data["Datetime"].max()) if "Datetime" in today_data else None
+    RUN_INFO["data_until_cyprus"] = (iso_athens(cyprus_today["Datetime"].max())
+                                     if not cyprus_today.empty and "Datetime" in cyprus_today else None)
 
     greece = gpd.read_file(GEOJSON_PATH)
     if greece.crs is None:
@@ -2781,6 +2920,16 @@ def main():
         (tmax_attica, "tmax_attica.png"),
         (tmax_cyprus, "tmax_cyprus.png"),
     ]
+    # Each PNG is followed by its JSON (tmin.png, then tmin.json).
+    with_json = []
+    for local_file, remote_name in uploads:
+        with_json.append((local_file, remote_name))
+        if local_file:
+            json_local = os.path.splitext(local_file)[0] + ".json"
+            if os.path.exists(json_local):
+                with_json.append((json_local, os.path.splitext(remote_name)[0] + ".json"))
+    uploads = with_json
+
     try:
         upload_all_to_ftp(uploads)
     except Exception as e:
