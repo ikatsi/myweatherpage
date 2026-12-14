@@ -101,8 +101,13 @@ FTP_HOST = os.environ.get("FTP_HOST", "").strip()
 FTP_USER = os.environ.get("FTP_USER", "").strip()
 FTP_PASS = os.environ.get("FTP_PASS", "").strip()
 
+# Test switch: DRY_RUN=1 builds the PNGs and JSON files but uploads and deletes nothing.
+DRY_RUN = os.environ.get("DRY_RUN", "").strip().lower() in ("1", "true", "yes")
+if DRY_RUN:
+    print("🧪 DRY_RUN is on: maps are built, nothing is uploaded or deleted on the server.")
+
 def ftp_enabled():
-    return bool(FTP_HOST and FTP_USER and FTP_PASS)
+    return bool(FTP_HOST and FTP_USER and FTP_PASS) and not DRY_RUN
 
 def transparent_bbox(pad=0.3, rounded=True):
     """
@@ -222,6 +227,91 @@ LAPSE_MAX = -0.0010
 
 # Local regression controls (Greece + EGSA)
 TEMP_COARSE_N = 120
+def iso_athens(dtval):
+    """Athens time as ISO 8601 with offset (e.g. 2026-12-14T08:40+02:00), or None."""
+    if dtval is None:
+        return None
+    try:
+        ts = pd.to_datetime(dtval)
+        if pd.isna(ts):
+            return None
+        if ts.tzinfo is None:
+            ts = ts.tz_localize("Europe/Athens", ambiguous="NaT", nonexistent="NaT")
+        else:
+            ts = ts.tz_convert("Europe/Athens")
+        if pd.isna(ts):
+            return None
+        return ts.isoformat(timespec="minutes")
+    except Exception:
+        return None
+
+
+MAP_JSON_SCHEMA = 1
+
+
+def rain_map_meta(region, athens_now, data_until, intensity, snow_mask, sleet_mask,
+                  lapse_c_per_km=None, version=None):
+    """
+    Everything the map used to print as text, for the web page to show in its own language.
+    The PNG itself carries no words.
+    """
+    inten = np.asarray(intensity, dtype=float)
+    wet = np.isfinite(inten) & (inten >= 0.1)
+    snow = np.asarray(snow_mask, dtype=bool) & wet
+    sleet = np.asarray(sleet_mask, dtype=bool) & wet & ~snow
+    rain = wet & ~snow & ~sleet
+    max_mmh = float(np.nanmax(inten[wet])) if wet.any() else 0.0
+    return {
+        "schema": MAP_JSON_SCHEMA,
+        "map": "rain_intensity",
+        "region": region,
+        "created": athens_now.isoformat(timespec="minutes"),
+        "data_until": iso_athens(data_until),
+        "version": version,
+        "unit": "mm/h",
+        "snow_tw_max_c": SNOW_TW_C,
+        "sleet_tw_max_c": SLEET_TW_C,
+        "lapse_rate_c_per_km": None if lapse_c_per_km is None or not np.isfinite(lapse_c_per_km)
+                               else round(float(lapse_c_per_km), 2),
+        "cells": {"rain": int(rain.sum()), "sleet": int(sleet.sum()), "snow": int(snow.sum())},
+        "has_rain": bool(rain.any()),
+        "has_sleet": bool(sleet.any()),
+        "has_snow": bool(snow.any()),
+        "max_intensity_mmh": round(max_mmh, 1),
+    }
+
+
+def write_map_json(png_path, meta, source_png=None):
+    """
+    Writes <same name>.json next to the PNG, e.g. latest.png -> latest.json.
+    `image` is that PNG; `frame` is the timestamped PNG it was copied from (same as image if none).
+    """
+    out = dict(meta)
+    out["image"] = os.path.basename(png_path)
+    out["frame"] = os.path.basename(source_png or png_path)
+    json_path = os.path.splitext(png_path)[0] + ".json"
+    tmp = json_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, json_path)
+    print(f"✅ Saved: {json_path}")
+    return json_path
+
+
+def save_map_with_json(fig, out_png, out_latest, meta):
+    """Saves the timestamped PNG, its latest copy, and a JSON next to each. Returns upload order."""
+    plt.savefig(out_png, dpi=300, bbox_inches="tight", pad_inches=0)
+    shutil.copy(out_png, out_latest)
+    plt.close(fig)
+    print(f"✅ Saved: {out_png}")
+    print(f"✅ Saved: {out_latest}")
+    out_json = write_map_json(out_png, meta)
+    latest_json = write_map_json(out_latest, meta, source_png=out_png)
+    # Image before its JSON, timestamped before latest: the page reads the JSON first and opens
+    # the image it names, so it never pairs a new image with old text or the reverse.
+    return (out_png, out_json, out_latest, latest_json)
+
+
 K_LOCAL = 25
 R_LOCAL_M = 150_000
 ALT_RANGE_MIN_M = 400
@@ -278,6 +368,10 @@ SLEET_OUTLINE_COLOR = "#9a4a08"  # dashed outline around sleet areas
 SLEET_OUTLINE_WIDTH = 1.2
 SLEET_SYMBOL = "❄•"
 SLEET_SYMBOL_COLOR = "#4a2604"
+
+# Legend marks above the colour bars (language-neutral, same as the map symbols)
+LEGEND_MARK_RAIN = "•"
+LEGEND_MARK_FONTSIZE = 12
 
 # Cyprus rain colours
 CMAP_CYPRUS = ListedColormap(["#ffffff", "#deebf7", "#9ecae1", "#4292c6", "#08519c"])
@@ -400,7 +494,7 @@ def add_rain_snow_colorbars(ax, rain_img, snow_img, boundaries=None,
                             ticks=None, ticklabels=None, extend="neither",
                             sleet_img=None):
     """
-    Adjacent colourbars (Βροχή | Χιονόνερο | Χιόνι) sharing the same intensity breaks.
+    Adjacent colourbars (rain • | sleet ❄• | snow ❄) sharing the same intensity breaks.
     """
     # Colourbars are placed relative to the map's own frame (axes coordinates),
     # so they stay right next to it even when the map keeps a fixed aspect ratio.
@@ -431,11 +525,12 @@ def add_rain_snow_colorbars(ax, rain_img, snow_img, boundaries=None,
     if cb_sleet is not None:
         cb_sleet.ax.tick_params(labelright=False)
 
-    cax_rain.set_title("Βροχή", fontsize=7, pad=4)
+    # No words: the same marks as on the map (rain •, sleet ❄•, snow ❄) above each bar.
+    cax_rain.set_title(LEGEND_MARK_RAIN, fontsize=LEGEND_MARK_FONTSIZE, pad=8, color="black")
     if cax_sleet is not None:
-        cax_sleet.set_title("Χιονόνερο", fontsize=7, pad=4)
-    cax_snow.set_title("Χιόνι", fontsize=7, pad=4)
-    cb_snow.set_label("Ραγδαιότητα υετού (mm/h)", fontsize=12)
+        cax_sleet.set_title(SLEET_SYMBOL, fontsize=LEGEND_MARK_FONTSIZE, pad=8, color=SLEET_SYMBOL_COLOR)
+    cax_snow.set_title("❄", fontsize=LEGEND_MARK_FONTSIZE, pad=8, color="black")
+    cb_snow.set_label("mm/h", fontsize=12)
     return cb_rain, cb_snow
 
 # =============================================================================
@@ -639,18 +734,19 @@ def ftp_upload_file(local_file: str, timeout: int = 60, ftps=None):
 
 def ftp_prune_timestamped(prefix: str, latest_name: str, keep: int, ftps=None):
     """
-    Delete old timestamped PNGs matching:
-      {prefix}YYYY-MM-DD-HH-MM.png   (or prefix + digits with same pattern)
+    Delete old timestamped PNGs and their JSON files, matching:
+      {prefix}YYYY-MM-DD-HH-MM.png / .json
 
-    Keeps:
-      - latest_name
+    Keeps, separately for .png and .json:
+      - latest_name (and its .json)
       - newest keep timestamped
     """
     if not ftp_enabled():
         print("ℹ️ FTP disabled (missing env). Skipping remote prune.")
         return
 
-    pat = re.compile(rf"^{re.escape(prefix)}\d{{4}}-\d{{2}}-\d{{2}}-\d{{2}}-\d{{2}}\.png$")
+    stamp = r"\d{4}-\d{2}-\d{2}-\d{2}-\d{2}"
+    patterns = [(ext, re.compile("^" + re.escape(prefix) + stamp + r"\." + ext + "$")) for ext in ("png", "json")]
 
     own_connection = ftps is None
     if own_connection:
@@ -665,24 +761,21 @@ def ftp_prune_timestamped(prefix: str, latest_name: str, keep: int, ftps=None):
             return
 
         basenames = [os.path.basename(n) for n in names if n]
-        timestamped = [n for n in basenames if pat.match(n) and n != latest_name]
+        latest_json = os.path.splitext(latest_name)[0] + ".json"
 
-        if not timestamped:
-            print("ℹ️ No timestamped PNGs to prune remotely.")
-            return
+        for ext, pat in patterns:
+            timestamped = sorted(n for n in basenames
+                                 if pat.match(n) and n not in (latest_name, latest_json))
+            if len(timestamped) <= keep:
+                print(f"ℹ️ {len(timestamped)} timestamped files (.{ext}) ≤ keep={keep}. Nothing to delete.")
+                continue
 
-        timestamped.sort()
-        if len(timestamped) <= keep:
-            print(f"ℹ️ {len(timestamped)} timestamped files ≤ keep={keep}. Nothing to delete.")
-            return
-
-        to_delete = timestamped[:-keep]
-        for fname in to_delete:
-            try:
-                ftps.delete(fname)
-                print("🧹 Deleted old remote file:", fname)
-            except Exception as e:
-                print(f"⚠️ Failed to delete {fname}: {e}")
+            for fname in timestamped[:-keep]:
+                try:
+                    ftps.delete(fname)
+                    print("🧹 Deleted old remote file:", fname)
+                except Exception as e:
+                    print(f"⚠️ Failed to delete {fname}: {e}")
 
     finally:
         try:
@@ -1516,46 +1609,18 @@ def run_greece():
         extend="both",
     )
 
-    ax.set_title("Υπολογ. τελευταία διαθέσιμη ραγδαιότητα υετού", fontsize=14, pad=10, loc="center")
-    ax.set_xlabel("Γεωγρ. μήκος", fontsize=12)
-    ax.set_ylabel("Γεωγρ. πλάτος", fontsize=12)
+    # No title, axis titles or text boxes: times, version and thresholds go to the JSON.
     ax.tick_params(axis="both", which="major", labelsize=10, pad=2)
-
-    timestamp_text = athens_now.strftime("%Y-%m-%d %H:%M") + f" {athens_abbrev(athens_now)}"
-    left_text = f"Δημιουργήθηκε για το {BRAND_NAME}\n{timestamp_text}\nμε δεδομένα έως και {data_until_str}"
-    right_text = f"v4.0-local\nΧιόνι: Tw ≤ {SNOW_TW_C:.1f}°C · Χιονόνερο: Tw ≤ {SLEET_TW_C:.1f}°C\nΣυνολ. βαροβαθμιδα: {b_global*1000:.2f} °C/km"
-  
-    ax.text(
-        0.01, 0.01, left_text,
-        transform=ax.transAxes,
-        fontsize=8,
-        color="black",
-        ha="left",
-        va="bottom",
-        bbox=transparent_bbox(pad=0.3, rounded=True)
-    )
-    ax.text(
-        0.99, 0.01, right_text,
-        transform=ax.transAxes,
-        fontsize=8,
-        color="black",
-        ha="right",
-        va="bottom",
-        bbox=transparent_bbox(pad=0.3, rounded=True)
-    )
 
     plt.subplots_adjust(top=0.95, bottom=0.08, left=0.08, right=0.92)
 
-    plt.savefig(out_png, dpi=300, bbox_inches="tight", pad_inches=0)
-    shutil.copy(out_png, out_latest)
-    plt.close(fig)
-
-    print(f"✅ Saved: {out_png}")
-    print(f"✅ Saved: {out_latest}")
+    meta = rain_map_meta("greece", athens_now, data_until, masked_intensity, snow_mask, sleet_mask,
+                         lapse_c_per_km=b_global * 1000, version="v4.0-local")
+    files = save_map_with_json(fig, out_png, out_latest, meta)
 
     # FTP
     try:
-        ftp_publish_map((out_png, out_latest), prefix, latest_name, 48)
+        ftp_publish_map(files, prefix, latest_name, 48)
     except Exception as e:
         print(f"⚠️ FTP upload/prune failed: {e}")
 
@@ -1797,8 +1862,6 @@ def run_egsa_region(cfg: dict):
 
     ax.xaxis.set_major_formatter(FuncFormatter(fmt_lon))
     ax.yaxis.set_major_formatter(FuncFormatter(fmt_lat))
-    ax.set_xlabel("Γεωγρ. μήκος (°)", fontsize=12)
-    ax.set_ylabel("Γεωγρ. πλάτος (°)", fontsize=12)
 
     contour_levels = [0.1, 2, 6, 36, 100]
     ax.contour(grid_x_m, grid_y_m, masked_intensity, levels=contour_levels, colors="black", linewidths=1)
@@ -1887,44 +1950,19 @@ def run_egsa_region(cfg: dict):
         extend="both",
     )
 
-    ax.set_title("Υπολογ. τελευταία διαθέσιμη ραγδαιότητα υετού", fontsize=14, pad=10, loc="center")
+    # No title, axis titles or text boxes: times, version and thresholds go to the JSON.
     ax.tick_params(axis="both", which="major", labelsize=10, pad=2)
-
-    timestamp_text = athens_now.strftime("%Y-%m-%d %H:%M") + f" {athens_abbrev(athens_now)}"
-    left_text = f"Δημιουργήθηκε για το {BRAND_NAME}\n{timestamp_text}\nμε δεδομένα έως και {fmt_data_until(df['Datetime'].max())}"
-    right_text = f"{cfg.get('footer_version','v4.x-egsa2100')}\nΧιόνι: Tw ≤ {SNOW_TW_C:.1f}°C · Χιονόνερο: Tw ≤ {SLEET_TW_C:.1f}°C\nΣυνολ. βαροβαθμιδα: {b_global*1000:.2f} °C/km"
-  
-    ax.text(
-        0.01, 0.01, left_text,
-        transform=ax.transAxes,
-        fontsize=8,
-        color="black",
-        ha="left",
-        va="bottom",
-        bbox=transparent_bbox(pad=0.3, rounded=True)
-    )
-    ax.text(
-        0.99, 0.01, right_text,
-        transform=ax.transAxes,
-        fontsize=8,
-        color="black",
-        ha="right",
-        va="bottom",
-        bbox=transparent_bbox(pad=0.3, rounded=True)
-    )
 
     plt.subplots_adjust(top=0.95, bottom=0.08, left=0.08, right=0.92)
 
-    plt.savefig(out_png, dpi=300, bbox_inches="tight", pad_inches=0)
-    shutil.copy(out_png, out_latest)
-    plt.close(fig)
-
-    print(f"✅ Saved: {out_png}")
-    print(f"✅ Saved: {out_latest}")
+    region_key = os.path.splitext(latest_name)[0].replace("latest", "", 1) or cfg.get("name", "region").lower()
+    meta = rain_map_meta(region_key, athens_now, df["Datetime"].max(), masked_intensity, snow_mask, sleet_mask,
+                         lapse_c_per_km=b_global * 1000, version=cfg.get("footer_version", "v4.x-egsa2100"))
+    files = save_map_with_json(fig, out_png, out_latest, meta)
 
     # FTP
     try:
-        ftp_publish_map((out_png, out_latest), prefix, latest_name, int(cfg.get("remote_keep", 216)))
+        ftp_publish_map(files, prefix, latest_name, int(cfg.get("remote_keep", 216)))
     except Exception as e:
         print(f"⚠️ FTP upload/prune failed: {e}")
 
@@ -2188,10 +2226,8 @@ def run_cyprus():
 
     ax.xaxis.set_major_locator(FixedLocator(x_ticks_m))
     ax.yaxis.set_major_locator(FixedLocator(y_ticks_m))
-    ax.set_xticklabels([f"{lon:.2f}°E" for lon in lon_ticks])
-    ax.set_yticklabels([f"{lat:.2f}°N" for lat in lat_ticks])
-    ax.set_xlabel("Longitude", fontsize=11)
-    ax.set_ylabel("Latitude", fontsize=11)
+    ax.set_xticklabels([f"{lon:.2f}°" for lon in lon_ticks])
+    ax.set_yticklabels([f"{lat:.2f}°" for lat in lat_ticks])
     ax.grid(True, linewidth=0.3, alpha=0.5)
 
     img, snow_img, sleet_img = plot_rain_snow_layers(
@@ -2279,44 +2315,18 @@ def run_cyprus():
 
     add_rain_snow_colorbars(ax, img, snow_img, sleet_img=sleet_img)
 
-    ax.set_title("Υπολογ. τελευταία διαθέσιμη ραγδαιότητα υετού", fontsize=14, pad=10, loc="center")
+    # No title, axis titles or text boxes: times and thresholds go to the JSON.
     ax.tick_params(axis="both", which="major", labelsize=10, pad=2)
-
-    timestamp_text = athens_now.strftime("%Y-%m-%d %H:%M") + f" {athens_abbrev(athens_now)}"
-    left_text = f"Δημιουργήθηκε για το {BRAND_NAME}\n{timestamp_text}\nμε δεδομένα έως και {data_until_str}"
-    
-    ax.text(
-        0.01, 0.01, left_text,
-        transform=ax.transAxes,
-        fontsize=10,
-        color="black",
-        ha="left", va="bottom",
-        bbox=transparent_bbox(pad=0.3, rounded=True)
-    )
-
-    lapse_text = f"Lapse: {lapse*1000:.2f} °C/km | Χιόνι: Tw≤{SNOW_TW_C:.1f}°C · Χιονόνερο: Tw≤{SLEET_TW_C:.1f}°C"
-    ax.text(
-        0.99, 0.01, lapse_text,
-        transform=ax.transAxes,
-        fontsize=10,
-        color="black",
-        ha="right", va="bottom",
-        bbox=transparent_bbox(pad=0.3, rounded=True)
-    )
-
 
     plt.subplots_adjust(top=0.95, bottom=0.08, left=0.08, right=0.92)
 
-    plt.savefig(out_png, dpi=300, bbox_inches="tight", pad_inches=0)
-    shutil.copy(out_png, out_latest)
-    plt.close(fig)
-
-    print("✅ Saved:", out_png)
-    print("✅ Saved:", out_latest)
+    meta = rain_map_meta("cyprus", athens_now, data_until, masked_intensity, snow_mask, sleet_mask,
+                         lapse_c_per_km=lapse * 1000)
+    files = save_map_with_json(fig, out_png, out_latest, meta)
 
     # FTP (optional). Cyprus prune pattern differs, so keep it separate:
     try:
-        ftp_publish_map((out_png, out_latest), prefix, latest_name, 48)
+        ftp_publish_map(files, prefix, latest_name, 48)
     except Exception as e:
         print(f"⚠️ FTP upload/prune failed: {e}")
 
