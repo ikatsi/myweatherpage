@@ -40,6 +40,7 @@ import socket
 import zipfile
 import tempfile
 import subprocess
+import json
 import builtins
 from io import StringIO
 from datetime import datetime, timedelta
@@ -907,10 +908,10 @@ def ftp_upload_file(local_file: str, timeout: int = 60):
 
 def ftp_prune_timestamped_older_than(prefix: str, latest_name: str, max_age_hours: int = 24, timeout: int = 60):
     """
-    Delete remote timestamped PNGs older than max_age_hours.
+    Delete remote timestamped PNGs and their JSON files older than max_age_hours.
 
     Expected filename pattern:
-      {prefix}YYYY-MM-DD-HH-MM.png
+      {prefix}YYYY-MM-DD-HH-MM.png / .json
 
     Example:
       prefix="ptype_h60_rain_"
@@ -921,8 +922,9 @@ def ftp_prune_timestamped_older_than(prefix: str, latest_name: str, max_age_hour
         return
 
     pat = re.compile(
-        rf"^{re.escape(prefix)}(\d{{4}}-\d{{2}}-\d{{2}}-\d{{2}}-\d{{2}})\.png$"
+        rf"^{re.escape(prefix)}(\d{{4}}-\d{{2}}-\d{{2}}-\d{{2}}-\d{{2}})\.(?:png|json)$"
     )
+    latest_json = os.path.splitext(latest_name)[0] + ".json"
 
     cutoff = datetime.now(ATHENS_TZ) - timedelta(hours=max_age_hours)
 
@@ -941,7 +943,7 @@ def ftp_prune_timestamped_older_than(prefix: str, latest_name: str, max_age_hour
         basenames = [os.path.basename(n) for n in names if n]
 
         for fname in basenames:
-            if fname == latest_name:
+            if fname in (latest_name, latest_json):
                 continue
 
             m = pat.match(fname)
@@ -987,37 +989,57 @@ def draw_greece_outline(ax):
         print(f"⚠️ Could not draw Greece outline: {e}")
 
 def common_footer(ax, created_dt_ath, weather_until, h60_dt_utc, tw_global_lapse):
-    timestamp_text = created_dt_ath.strftime("%Y-%m-%d %H:%M") + f" {athens_abbrev(created_dt_ath)}"
-    hsaf_time = h60_dt_utc.strftime("%Y-%m-%d %H:%M UTC") if h60_dt_utc else "—"
-
-    left_text = (
-        f"Δημιουργήθηκε για το {BRAND_NAME}\n"
-        f"{timestamp_text}\n"
-        f"Παρατηρ. επιφανείας έως: {weather_until}\n"
-        f"Copyright {created_dt_ath.year} EUMETSAT"
-    )
-    right_text = (
-        f"H-SAF H60B\n"
-        f"{hsaf_time}\n"
-        f"Tw lapse: {tw_global_lapse*1000:.2f} °C/km"
-    )
-
+    """
+    The image carries no words: only the EUMETSAT credit the data licence asks for.
+    Times, H60B file time and lapse rate go to the JSON next to the image.
+    """
     ax.text(
-        0.01, 0.01, left_text,
+        0.01, 0.01, f"© EUMETSAT {created_dt_ath.year}",
         transform=ax.transAxes,
         fontsize=8,
         color="black",
         ha="left", va="bottom",
         bbox=transparent_bbox(pad=0.3, rounded=True)
     )
-    ax.text(
-        0.99, 0.01, right_text,
-        transform=ax.transAxes,
-        fontsize=8,
-        color="black",
-        ha="right", va="bottom",
-        bbox=transparent_bbox(pad=0.3, rounded=True)
-    )
+
+
+# Language-neutral marks, the same as on the V-radar maps: rain •, mixed ❄•, snow ❄
+PHASE_MARKS = {"rain": "•", "mixed": "❄•", "snow": "❄"}
+
+MAP_JSON_SCHEMA = 1
+
+
+def iso_athens(dtval):
+    """Athens time as ISO 8601 with offset, or None."""
+    if dtval is None:
+        return None
+    try:
+        ts = pd.to_datetime(dtval)
+        if pd.isna(ts):
+            return None
+        if ts.tzinfo is None:
+            ts = ts.tz_localize("Europe/Athens", ambiguous="NaT", nonexistent="NaT")
+        else:
+            ts = ts.tz_convert("Europe/Athens")
+        if pd.isna(ts):
+            return None
+        return ts.isoformat(timespec="minutes")
+    except Exception:
+        return None
+
+
+def write_map_json(png_path, meta, source_png=None):
+    """Writes <same name>.json next to the PNG; `frame` is the timestamped PNG it was copied from."""
+    out = dict(meta)
+    out["image"] = os.path.basename(png_path)
+    out["frame"] = os.path.basename(source_png or png_path)
+    json_path = os.path.splitext(png_path)[0] + ".json"
+    tmp = json_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, json_path)
+    print(f"✅ Saved: {json_path}")
+    return json_path
 
 def save_phase_map(
     out_path,
@@ -1055,18 +1077,16 @@ def save_phase_map(
     for spine in dummy_cax.spines.values():
         spine.set_visible(False)
 
+    # Colour boxes with the same marks as the V-radar legend (no words): rain •, mixed ❄•, snow ❄
     handles = [
-        Patch(facecolor="#3182bd", edgecolor="black", label="Βροχή πιθανή"),
-        Patch(facecolor="#9e9ac8", edgecolor="black", label="Μικτός / sleet πιθανός"),
-        Patch(facecolor="#f16913", edgecolor="black", label="Χιόνι πιθανό"),
+        Patch(facecolor="#3182bd", edgecolor="black", label=PHASE_MARKS["rain"]),
+        Patch(facecolor="#9e9ac8", edgecolor="black", label=PHASE_MARKS["mixed"]),
+        Patch(facecolor="#f16913", edgecolor="black", label=PHASE_MARKS["snow"]),
     ]
-    ax.legend(handles=handles, loc="upper left", fontsize=9, frameon=True)
+    ax.legend(handles=handles, loc="upper left", fontsize=12, frameon=True)
 
     ax.set_xlim(GRID_LON_MIN, GRID_LON_MAX)
     ax.set_ylim(GRID_LAT_MIN, GRID_LAT_MAX)
-    ax.set_xlabel("Γεωγρ. μήκος", fontsize=12)
-    ax.set_ylabel("Γεωγρ. πλάτος", fontsize=12)
-    ax.set_title("Πιθανή φάση υετού με βάση H-SAF H60B + Tw", fontsize=14, pad=10)
     ax.tick_params(axis="both", which="major", labelsize=10, pad=2)
 
     common_footer(ax, created_dt_ath, weather_until, h60_dt_utc, tw_global_lapse)
@@ -1079,7 +1099,7 @@ def save_phase_map(
 
 def save_rr_map(
     out_path,
-    title,
+    mark,
     lon2d, lat2d, rr2d,
     created_dt_ath, weather_until, h60_dt_utc, tw_global_lapse
 ):
@@ -1111,13 +1131,12 @@ def save_rr_map(
     cbar = plt.colorbar(img, cax=cax, boundaries=PRECIP_BOUNDS, extend="both")
     cbar.set_ticks([2, 6, 36, 100])
     cbar.set_ticklabels(["2", "6", "36", "100"])
-    cbar.set_label("Ραγδαιότητα υετού (mm/h)", fontsize=12)
+    cbar.set_label("mm/h", fontsize=12)
+    # Which type this map shows, as a mark above the colour bar (no words)
+    cax.set_title(mark, fontsize=12, pad=14, color="black")
 
     ax.set_xlim(GRID_LON_MIN, GRID_LON_MAX)
     ax.set_ylim(GRID_LAT_MIN, GRID_LAT_MAX)
-    ax.set_title(title, fontsize=14, pad=10, loc="center")
-    ax.set_xlabel("Γεωγρ. μήκος", fontsize=12)
-    ax.set_ylabel("Γεωγρ. πλάτος", fontsize=12)
     ax.tick_params(axis="both", which="major", labelsize=10, pad=2)
 
     common_footer(ax, created_dt_ath, weather_until, h60_dt_utc, tw_global_lapse)
@@ -1171,7 +1190,8 @@ def main():
         f.write(weather_text)
 
     wdf = load_and_clean_weather_feed(weather_text)
-    weather_until = fmt_data_until(wdf["Datetime"].max())
+    weather_until_raw = wdf["Datetime"].max()
+    weather_until = fmt_data_until(weather_until_raw)
 
     wdf["Tw"] = wet_bulb_stull(wdf["TNow"].values, wdf["RHNow"].values)
 
@@ -1284,21 +1304,21 @@ def main():
 
     save_rr_map(
         out_rain,
-        "H-SAF H60B precipitation rate όπου βροχή πιθανή (Tw > 1.5°C)",
+        PHASE_MARKS["rain"],
         lon_sub, lat_sub, rr_rain,
         created_dt_ath, weather_until, h60_dt_utc, tw_global_lapse
     )
 
     save_rr_map(
         out_mixed,
-        "H-SAF H60B precipitation rate όπου μικτός / sleet πιθανός (0.5°C < Tw ≤ 1.5°C)",
+        PHASE_MARKS["mixed"],
         lon_sub, lat_sub, rr_mixed,
         created_dt_ath, weather_until, h60_dt_utc, tw_global_lapse
     )
 
     save_rr_map(
         out_snow,
-        "H-SAF H60B precipitation rate όπου χιόνι πιθανό (Tw ≤ 0.5°C)",
+        PHASE_MARKS["snow"],
         lon_sub, lat_sub, rr_snow,
         created_dt_ath, weather_until, h60_dt_utc, tw_global_lapse
     )
@@ -1313,13 +1333,47 @@ def main():
     print(f"✅ Saved latest: {latest_mixed}")
     print(f"✅ Saved latest: {latest_snow}")
 
+    # JSON next to every PNG: what the images used to print, for the page to show in its language
+    base_meta = {
+        "schema": MAP_JSON_SCHEMA,
+        "map": "hsaf_h60b",
+        "created": created_dt_ath.isoformat(timespec="minutes"),
+        "data_until": iso_athens(weather_until_raw),
+        "hsaf_product": "H60B",
+        "hsaf_time_utc": h60_dt_utc.strftime("%Y-%m-%dT%H:%MZ") if h60_dt_utc else None,
+        "snow_tw_max_c": TW_SNOW_MAX,
+        "mixed_tw_max_c": TW_MIXED_MAX,
+        "tw_lapse_rate_c_per_km": None if tw_global_lapse is None or not np.isfinite(tw_global_lapse)
+                                  else round(float(tw_global_lapse) * 1000, 2),
+        "attribution": f"© EUMETSAT {created_dt_ath.year}",
+        "unit": "mm/h",
+        "pixels": {"rain": int(rain_mask.sum()), "mixed": int(mixed_mask.sum()), "snow": int(snow_mask.sum())},
+        "has_rain": bool(rain_mask.any()),
+        "has_mixed": bool(mixed_mask.any()),
+        "has_snow": bool(snow_mask.any()),
+    }
+    uploaded_files = []
+    for layer, out_png, latest_png in (
+        ("combined", out_combined, latest_combined),
+        ("rain", out_rain, latest_rain),
+        ("mixed", out_mixed, latest_mixed),
+        ("snow", out_snow, latest_snow),
+    ):
+        meta = dict(base_meta, layer=layer)
+        uploaded_files += [out_png, write_map_json(out_png, meta)]
+    for layer, out_png, latest_png in (
+        ("combined", out_combined, latest_combined),
+        ("rain", out_rain, latest_rain),
+        ("mixed", out_mixed, latest_mixed),
+        ("snow", out_snow, latest_snow),
+    ):
+        meta = dict(base_meta, layer=layer)
+        uploaded_files += [latest_png, write_map_json(latest_png, meta, source_png=out_png)]
+
     # -------------------------------------------------------------------------
-    # 7) Upload PNGs to current remote FTP folder only, no subfolders
+    # 7) Upload PNGs and their JSON to current remote FTP folder only, no subfolders.
+    #    Each image goes before its JSON, timestamped files before the latest ones.
     # -------------------------------------------------------------------------
-    uploaded_files = [
-        out_combined, out_rain, out_mixed, out_snow,
-        latest_combined, latest_rain, latest_mixed, latest_snow
-    ]
     
     try:
         for fp in uploaded_files:
