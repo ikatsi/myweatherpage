@@ -50,7 +50,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: rainintensity_greece_egsa_no_lightning
-          path: rainintensitymaps/*.png
+          path: |
+            rainintensitymaps/*.png
+            rainintensitymaps/*.json
           if-no-files-found: warn
           retention-days: 7
 
@@ -59,6 +61,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: rainintensity_cyprus
-          path: cyprusrainintensitymaps/*.png
+          path: |
+            cyprusrainintensitymaps/*.png
+            cyprusrainintensitymaps/*.json
           if-no-files-found: warn
           retention-days: 7
