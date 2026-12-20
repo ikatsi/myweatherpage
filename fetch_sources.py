@@ -4,7 +4,7 @@
 import os
 import json
 import time
-from ftplib import FTP
+from ftplib import FTP_TLS as FTP
 
 import requests
 import urllib3
@@ -191,6 +191,7 @@ def upload_files_to_ftp(file_paths, ftp_cfg):
     try:
         ftp.connect(host, 21, timeout=timeout)
         ftp.login(user, password)
+        ftp.prot_p()
         ftp.set_pasv(True)
 
         if remote_dir:
