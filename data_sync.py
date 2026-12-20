@@ -4,7 +4,7 @@ import os
 import re
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
-from ftplib import FTP
+from ftplib import FTP_TLS as FTP
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -746,6 +746,7 @@ def upload_results():
             passwd=FTP_PASS,
         )
 
+        ftp.prot_p()
         ftp.set_pasv(True)
 
         downloaded_files = sorted(
