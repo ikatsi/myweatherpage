@@ -1845,6 +1845,15 @@ def run_egsa_region(cfg: dict):
     ax.set_ylim(y_min, y_max)
     ax.set_aspect("equal", adjustable="box")
 
+    # Reference places (only regions whose config has "places")
+    for p_name, p_lat, p_lon in cfg.get("places", []):
+        px, py = wgs_to_egsa.transform(p_lon, p_lat)
+        if not (x_min <= px <= x_max and y_min <= py <= y_max):
+            continue
+        ax.plot(px, py, marker="o", markersize=2.5, color="black", zorder=7)
+        ax.text(px + 1500, py + 1500, p_name, fontsize=7, color="black", zorder=7,
+                path_effects=[pe.withStroke(linewidth=2, foreground="white")])
+
     # show lon/lat degrees on axes (labels only)
     from matplotlib.ticker import FuncFormatter, MaxNLocator
     y_ref_for_lon = y_min
@@ -2340,6 +2349,15 @@ EGSA_REGIONS = {
         "bbox": (22.7, 25.0, 37.5, 38.7),
         "prefix": "rain_intensity_attica_",
         "latest_name": "latestattica.png",
+        "places": [
+            ("Γλυφάδα", 37.89420, 23.76854),
+            ("Ασπρόπυργος", 38.06393, 23.58795),
+            ("Διόνυσος", 38.10791, 23.88972),
+            ("Στενή", 38.58142, 23.83555),
+            ("Θήβα", 38.30713, 23.32108),
+            # ("Αράχωβα", 38.48516, 22.58592),
+            ("Ρεούζι", 38.17428, 24.24589),
+        ],
         "remote_keep": 48,
         "time_window_min": 45,
         "grid_n": 300,
