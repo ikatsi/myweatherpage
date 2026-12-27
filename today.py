@@ -226,6 +226,33 @@ TEMP_VMAX = 45.0
 CRS_WGS84 = "EPSG:4326"
 CRS_EGSA87 = "EPSG:2100"
 WGS_TO_EGSA = Transformer.from_crs(CRS_WGS84, CRS_EGSA87, always_xy=True)
+
+# Reference places on the Attica maps (name, lat, lon). Same list in rainintensityall*.py, tnow.py, today.py.
+ATTICA_PLACES = [
+    ("Γλυφάδα", 37.89420, 23.76854),
+    ("Ασπρόπυργος", 38.06393, 23.58795),
+    ("Διόνυσος", 38.10791, 23.88972),
+    ("Στενή", 38.58142, 23.83555),
+    ("Θήβα", 38.30713, 23.32108),
+    ("Ρεούζι", 38.17428, 24.24589),
+    ("Θησείο", 37.97200, 23.71700),
+    ("Βίλια", 38.16700, 23.33300),
+    ("Κάστρο", 38.49400, 23.16100),
+    ("Δερβενάκια", 37.78900, 22.72500),
+    ("Περιγιάλι", 37.93800, 22.83600),
+    ("Ζερίκι", 38.365508, 22.840188),
+]
+
+
+def draw_places_egsa(ax, x_min, x_max, y_min, y_max, places=ATTICA_PLACES):
+    """Small dot plus name for each place inside the map frame (EGSA metres), drawn on top."""
+    for p_name, p_lat, p_lon in places:
+        px, py = WGS_TO_EGSA.transform(p_lon, p_lat)
+        if not (x_min <= px <= x_max and y_min <= py <= y_max):
+            continue
+        ax.plot(px, py, marker="o", markersize=2.5, color="black", zorder=7)
+        ax.text(px + 1500, py + 1500, p_name, fontsize=7, color="black", zorder=7,
+                path_effects=[pe.withStroke(linewidth=2, foreground="white")])
 EGSA_TO_WGS = Transformer.from_crs(CRS_EGSA87, CRS_WGS84, always_xy=True)
 
 
@@ -2428,6 +2455,8 @@ def make_temp_region_egsa(df, ctx, out_dir, athens_now, dem_path,
 
     setup_regional_axes(ax, x_min, x_max, y_min, y_max)
     add_temp_contours_egsa(ax, grid_x_m, grid_y_m, out)
+    if region["key"] == "attica":
+        draw_places_egsa(ax, x_min, x_max, y_min, y_max)
     temp_colorbar_regional(fig, ax, img)
 
     ax.set_title(title, fontsize=16, pad=10)
