@@ -227,7 +227,7 @@ CRS_WGS84 = "EPSG:4326"
 CRS_EGSA87 = "EPSG:2100"
 WGS_TO_EGSA = Transformer.from_crs(CRS_WGS84, CRS_EGSA87, always_xy=True)
 
-# Reference places on the Attica maps (name, lat, lon). Same list in rainintensityall*.py, tnow.py, today.py.
+# Reference places on the Attica maps (name, lat, lon). Same list in rainintensityall*.py.
 ATTICA_PLACES = [
     ("Γλυφάδα", 37.89420, 23.76854),
     ("Ασπρόπυργος", 38.06393, 23.58795),
@@ -243,8 +243,24 @@ ATTICA_PLACES = [
     ("Ζερίκι", 38.365508, 22.840188),
 ]
 
+# Reference places on the Thessaly maps (name, lat, lon). Same list in rainintensityall*.py.
+THESSALY_PLACES = [
+    ("Θαυμακό", 39.148658, 22.282815),
+    ("Πετρίλο", 39.27134, 21.597199),
+    ("Νεραϊδοχώρι", 39.529325, 21.43793),
+    ("Ραψάνη", 39.90214, 22.54781),
+    ("Μηλιές", 39.32876, 23.15125),
+    ("Π. Παντελεήμονας", 39.99194, 22.57167),
+    ("Παλαμάς", 39.46000, 22.08000),
+    ("Τύρναβος", 39.73778, 22.28917),
+    ("Δεσκάτη", 39.91645, 21.83499),
+    ("Στόμιο", 39.86544, 22.72935),
+    ("Καλλιφώνι", 39.27000, 21.96000),
+    ("Χαλίκι", 39.682725, 21.190348),
+]
 
-def draw_places_egsa(ax, x_min, x_max, y_min, y_max, places=ATTICA_PLACES):
+
+def draw_places_egsa(ax, x_min, x_max, y_min, y_max, places):
     """Small dot plus name for each place inside the map frame (EGSA metres), drawn on top."""
     for p_name, p_lat, p_lon in places:
         px, py = WGS_TO_EGSA.transform(p_lon, p_lat)
@@ -253,6 +269,8 @@ def draw_places_egsa(ax, x_min, x_max, y_min, y_max, places=ATTICA_PLACES):
         ax.plot(px, py, marker="o", markersize=2.5, color="black", zorder=7)
         ax.text(px + 1500, py + 1500, p_name, fontsize=7, color="black", zorder=7,
                 path_effects=[pe.withStroke(linewidth=2, foreground="white")])
+
+
 EGSA_TO_WGS = Transformer.from_crs(CRS_EGSA87, CRS_WGS84, always_xy=True)
 
 
@@ -2456,7 +2474,7 @@ def make_temp_region_egsa(df, ctx, out_dir, athens_now, dem_path,
     setup_regional_axes(ax, x_min, x_max, y_min, y_max)
     add_temp_contours_egsa(ax, grid_x_m, grid_y_m, out)
     if region["key"] == "attica":
-        draw_places_egsa(ax, x_min, x_max, y_min, y_max)
+        draw_places_egsa(ax, x_min, x_max, y_min, y_max, ATTICA_PLACES)
     temp_colorbar_regional(fig, ax, img)
 
     ax.set_title(title, fontsize=16, pad=10)
