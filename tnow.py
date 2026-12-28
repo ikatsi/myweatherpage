@@ -276,7 +276,7 @@ def draw_places_egsa(ax, x_min, x_max, y_min, y_max, places):
         if not (x_min <= px <= x_max and y_min <= py <= y_max):
             continue
         ax.plot(px, py, marker="o", markersize=2.5, color="black", zorder=7)
-        ax.text(px + 1500, py + 1500, p_name, fontsize=7, color="black", zorder=7,
+        ax.text(px + 1500, py + 1500, p_name, fontsize=7, color="black", zorder=7, gid="place_label",
                 path_effects=[pe.withStroke(linewidth=2, foreground="white")])
 
 
@@ -977,6 +977,8 @@ def strip_map_words(fig) -> None:
         a.set_xlabel("")
         a.set_ylabel("°C" if "°C" in a.get_ylabel() else "")
         for t in list(a.texts):
+            if t.get_gid() == "place_label":
+                continue   # place names stay on the map
             if any(ch.isalpha() for ch in t.get_text()):
                 t.remove()
 
