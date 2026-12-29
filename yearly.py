@@ -898,7 +898,7 @@ def build_precip_map_buffer_wgs(
 
     top_n = int(reg.get("top_n", TOP_N))
     top_df = topbox_source_df(region_df, reg)
-    top_text = build_top_text(top_df, top_n, top_value_col)
+    top_text = ""  # Top 30 removed from precipitation PNGs (29/12/2026)
 
     grid_x, grid_y = np.meshgrid(
         np.linspace(lon_min, lon_max, GRID_N),
@@ -1003,7 +1003,7 @@ def build_precip_region_egsa_buffer(
 
     top_n = int(reg.get("top_n", TOP_N))
     top_df = topbox_source_df(region_df, reg)
-    top_text = build_top_text(top_df, top_n, top_value_col)
+    top_text = ""  # Top 30 removed from precipitation PNGs (29/12/2026)
 
     x_min, x_max, y_min, y_max = projected_bbox_from_wgs_bbox(
         lon_min, lon_max, lat_min, lat_max, n=200
