@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+update_soundings.py — keeps the e-kairos.gr sounding corpus up to date.
+
+Two modes, both working on the server folder private_data/soundings/ over FTPS
+(or on a local copy with --local, for testing):
+
+  wyoming   Fetches the 00 and 12 UTC soundings that are missing since --since
+            (default: yesterday) from the University of Wyoming, processes them
+            exactly like build_soundings.py and adds them, marked "src":"wyo".
+            Runs twice a day (GitHub Actions). 06 UTC is never fetched.
+
+  igra      Monthly. Downloads NOAA IGRA v2 "year-to-date" file of each station,
+            and replaces EVERYTHING in the period it covers (first to last IGRA
+            sounding) with the IGRA version: Wyoming copies are dropped, including
+            Wyoming soundings that IGRA does not have. Soundings after IGRA's last
+            one are left alone. Then rebuilds climo.json (build_climo.py).
+
+New soundings get the checks that need no neighbouring soundings: physical
+bounds, the hydrostatic layer check (build_pct.py), and a robust z-score against
+the day's percentiles (pct/DDD.json). Flagged values go to qc.json, so the page
+greys them out in «Σύγκριση με το παρελθόν».
+
+FTPS settings come from environment variables (GitHub secrets):
+  SND_FTP_HOST, SND_FTP_USER, SND_FTP_PASS
+  SND_FTP_DIR   path of private_data/soundings as seen after the FTP login
+
+Usage:
+  python3 update_soundings.py wyoming [--since YYYY-MM-DD] [--stations 16716,16622,16754] [--local DIR]
+  python3 update_soundings.py igra [--stations ...] [--local DIR]
+"""
+import argparse, datetime as dt, ftplib, gzip, html, io, json, math, os, re, ssl, subprocess
+import sys, tempfile, time, urllib.error, urllib.request, zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from build_soundings import process, read_igra          # same processing as the archive
+from build_pct import BOUNDS, hydro_check, VARS
+
+STATIONS = {"16716": 43.0, "16622": 4.0, "16754": 39.0}   # WMO id: station height (m), used only if missing
+HOURS = (0, 12)
+WYO_URL = "https://weather.uwyo.edu/wsgi/sounding"
+IGRA_Y2D = "https://www.ncei.noaa.gov/data/integrated-global-radiosonde-archive/access/data-y2d/"
+UA = "e-kairos.gr sounding updater (non-commercial; a few requests a day)"
+WYO_DELAY = 10          # seconds between Wyoming requests
+WYO_READY_MIN = 100     # do not ask for a sounding earlier than this many minutes after its nominal time
+
+
+# ---------------------------------------------------------------- storage (FTPS or local folder)
+class Store:
+    def __init__(self, local=None):
+        self.local = local
+        self.cache = tempfile.mkdtemp(prefix="snd_")
+        self.changed = set()
+        self.ftp = None
+        if not local:
+            ctx = ssl.create_default_context()
+            self.ftp = ftplib.FTP_TLS(context=ctx, timeout=60)
+            self.ftp.connect(os.environ["SND_FTP_HOST"], 21)
+            self.ftp.login(os.environ["SND_FTP_USER"], os.environ["SND_FTP_PASS"])
+            self.ftp.prot_p()
+            self.ftp.set_pasv(True)
+            self.root = os.environ.get("SND_FTP_DIR", "").rstrip("/")
+
+    def _remote(self, rel):
+        return (self.root + "/" + rel) if self.root else rel
+
+    def path(self, rel):
+        return os.path.join(self.cache, rel)
+
+    def get(self, rel):
+        """Local path of the file (downloaded once), or None if it does not exist."""
+        p = self.path(rel)
+        if os.path.exists(p):
+            return p
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        if self.local:
+            src = os.path.join(self.local, rel)
+            if not os.path.exists(src):
+                return None
+            with open(src, "rb") as a, open(p, "wb") as b:
+                b.write(a.read())
+            return p
+        buf = io.BytesIO()
+        try:
+            self.ftp.retrbinary("RETR " + self._remote(rel), buf.write)
+        except ftplib.error_perm:
+            return None
+        with open(p, "wb") as f:
+            f.write(buf.getvalue())
+        return p
+
+    def listdir(self, rel):
+        if self.local:
+            d = os.path.join(self.local, rel)
+            return sorted(os.listdir(d)) if os.path.isdir(d) else []
+        try:
+            return sorted(os.path.basename(n) for n in self.ftp.nlst(self._remote(rel)))
+        except ftplib.error_perm:
+            return []
+
+    def write(self, rel, data):
+        p = self.path(rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+        self.changed.add(rel)
+
+    def commit(self):
+        """Upload changed files; month files and qc.json first, index.txt last (the page reads it first)."""
+        order = sorted(self.changed, key=lambda r: (r.endswith("index.txt"), r))
+        for rel in order:
+            p = self.path(rel)
+            if self.local:
+                dst = os.path.join(self.local, rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                tmp = dst + ".tmp"
+                with open(p, "rb") as a, open(tmp, "wb") as b:
+                    b.write(a.read())
+                os.replace(tmp, dst)
+            else:
+                tmp = self._remote(rel) + ".tmp"
+                with open(p, "rb") as f:
+                    self.ftp.storbinary("STOR " + tmp, f)
+                try:
+                    self.ftp.delete(self._remote(rel))
+                except ftplib.error_perm:
+                    pass
+                self.ftp.rename(tmp, self._remote(rel))
+            print("  uploaded", rel)
+        if self.ftp:
+            self.ftp.quit()
+
+
+# ---------------------------------------------------------------- corpus helpers
+def month_rel(st, key):
+    return "%s/%s-%s.json.gz" % (st, key[:4], key[4:6])
+
+
+def load_month(store, st, key):
+    p = store.get(month_rel(st, key))
+    if not p:
+        return {}
+    return {s["t"]: s for s in json.load(gzip.open(p, "rt", encoding="utf-8"))}
+
+
+def save_month(store, st, ym_key, recs):
+    lst = [recs[k] for k in sorted(recs)]
+    data = gzip.compress(json.dumps(lst, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), 9)
+    store.write(month_rel(st, ym_key), data)
+
+
+def load_index(store, st):
+    p = store.get(st + "/index.txt")
+    if not p:
+        return set()
+    with open(p, encoding="ascii") as f:
+        return {l.strip() for l in f if len(l.strip()) == 10}
+
+
+def save_index(store, st, keys):
+    store.write(st + "/index.txt", "".join(k + "\n" for k in sorted(keys)).encode("ascii"))
+
+
+def load_qc(store, st):
+    p = store.get(st + "/qc.json")
+    return json.load(open(p, encoding="utf-8")) if p else {}
+
+
+def save_qc(store, st, qc):
+    store.write(st + "/qc.json", json.dumps(qc, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+
+
+def day_of_leap_year(key):
+    return (dt.date(2000, int(key[4:6]), int(key[6:8])) - dt.date(2000, 1, 1)).days + 1
+
+
+def light_qc(store, st, s):
+    """Checks that need no neighbouring soundings. Returns the list of excluded values."""
+    x = dict(s["x"])
+    if x.get("z700") is not None and x.get("z850") is not None:
+        x["th87"] = x["z700"] - x["z850"]
+    bad = set(hydro_check(s))
+    for v in VARS:
+        if x.get(v) is not None and not (BOUNDS[v][0] <= x[v] <= BOUNDS[v][1]):
+            bad.add(v)
+    p = store.get("%s/pct/%03d.json" % (st, day_of_leap_year(s["t"])))
+    if p:
+        pct = json.load(open(p, encoding="utf-8"))
+        for v in ("t850", "t700", "t500", "pw"):
+            q = pct.get(v)
+            if x.get(v) is None or not q:
+                continue
+            sig = (q[5] - q[3]) / 1.349                       # IQR -> sigma
+            if sig > 0 and abs(x[v] - q[4]) / sig > 6:
+                bad.add(v)
+    return sorted(bad)
+
+
+# ---------------------------------------------------------------- Wyoming
+def wyo_url(st, d, hh):
+    from urllib.parse import urlencode, quote
+    q = {"datetime": "%s %02d:00:00" % (d.isoformat(), hh), "id": st, "src": "UNKNOWN", "type": "TEXT:LIST"}
+    return WYO_URL + "?" + urlencode(q, quote_via=quote)
+
+
+def wyo_fetch(url):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.read().decode(r.headers.get_content_charset() or "utf-8", errors="replace")
+
+
+def wyo_levels(page, want):
+    """IGRA-style level lines from a Wyoming TEXT:LIST page, or None if there is no sounding
+    for the requested time `want` (datetime)."""
+    text = html.unescape(re.sub(r"<[^>]+>", "\n", page))
+    # Wyoming says which sounding it shows ("... 12Z 29 Dec 2026"); refuse any other one
+    m = re.search(r"(\d{2})Z\s+(\d{1,2})\s+([A-Z][a-z]{2})\s+(\d{4})", text)
+    if m:
+        got = dt.datetime.strptime("%s %s %s %s" % (m.group(4), m.group(3), m.group(2), m.group(1)), "%Y %b %d %H")
+        if got != want:
+            return None
+    lines = text.splitlines()
+    hi = next((i for i, l in enumerate(lines) if re.search(r"\bPRES\b", l) and re.search(r"\bHGHT\b", l)), None)
+    if hi is None:
+        return None
+    head = lines[hi]
+    cols = ("PRES", "HGHT", "TEMP", "DWPT", "RELH", "MIXR", "DRCT", "SKNT", "SPED")
+    # right edge of each column = end of its name in the header (Wyoming right-aligns numbers)
+    ends = {}
+    for c in cols:
+        mm = re.search(r"\b%s\b" % c, head)
+        if mm:
+            ends[c] = mm.end()
+    if "PRES" not in ends or "TEMP" not in ends:
+        return None
+    order = sorted(ends.items(), key=lambda kv: kv[1])
+    out = []
+    first = True
+    for l in lines[hi + 1:]:
+        if not re.match(r"^\s*\d", l):
+            if out and l.strip() and not set(l.strip()) <= set("-"):
+                break                       # end of table
+            continue
+        vals = {}
+        start = 0
+        for c, e in order:
+            frag = l[start:e].strip() if len(l) >= start else ""
+            start = e
+            try:
+                vals[c] = float(frag) if frag else None
+            except ValueError:
+                vals[c] = None
+        p = vals.get("PRES")
+        if p is None or p <= 0:
+            continue
+        def iv(v, scale, missing=-9999):
+            return missing if v is None else int(round(v * scale))
+        t = vals.get("TEMP"); td = vals.get("DWPT")
+        dpd = -9999 if (t is None or td is None) else int(round((t - td) * 10))
+        ws = vals.get("SPED")                                   # m/s (current Wyoming pages)
+        if ws is None and vals.get("SKNT") is not None:         # knots (older pages)
+            ws = vals["SKNT"] / 1.943844
+        line = "%s%s%s%6d %5d %5d %5d %5d %5d %5d" % (
+            "2", "1" if first else "0", " " * 7,
+            int(round(p * 100)), iv(vals.get("HGHT"), 1), iv(t, 10), iv(vals.get("RELH"), 10),
+            dpd, iv(vals.get("DRCT"), 1), -9999 if ws is None else int(round(ws * 10)))
+        out.append(line)
+        first = False
+    return out or None
+
+
+def run_wyoming(store, stations, since):
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    days = []
+    d = since
+    while d <= now.date():
+        days.append(d)
+        d += dt.timedelta(days=1)
+    stop = False
+    for st in stations:
+        if stop:
+            break
+        keys = load_index(store, st)
+        qc = load_qc(store, st)
+        months, added = {}, []
+        for day in days:
+            for hh in HOURS:
+                want = dt.datetime(day.year, day.month, day.day, hh)
+                key = want.strftime("%Y%m%d%H")
+                if key in keys or now < want + dt.timedelta(minutes=WYO_READY_MIN):
+                    continue
+                url = wyo_url(st, day, hh)
+                try:
+                    page = wyo_fetch(url)
+                except urllib.error.HTTPError as e:
+                    if e.code in (429, 503):
+                        print("  Wyoming busy (%d): stopping; the next run retries" % e.code)
+                        stop = True
+                        break
+                    print("  %s %s: HTTP %d (no sounding)" % (st, key, e.code))
+                    time.sleep(WYO_DELAY)
+                    continue
+                except Exception as e:
+                    print("  %s %s: %s" % (st, key, e))
+                    time.sleep(WYO_DELAY)
+                    continue
+                time.sleep(WYO_DELAY)
+                rows = wyo_levels(page, want)
+                if not rows:
+                    print("  %s %s: no sounding" % (st, key))
+                    continue
+                head = {"y": want.year, "m": want.month, "d": want.day, "h": hh, "rel": "9999"}
+                rec = process((head, rows, STATIONS[st]))
+                if not rec or rec["t"] != key:
+                    print("  %s %s: not usable" % (st, key))
+                    continue
+                rec["src"] = "wyo"
+                ym = key[:6]
+                if ym not in months:
+                    months[ym] = load_month(store, st, key)
+                months[ym][key] = rec
+                keys.add(key)
+                bad = light_qc(store, st, rec)
+                qc.pop(key, None)
+                if bad:
+                    qc[key] = bad
+                added.append(key)
+                print("  %s %s: added (%d levels)%s" % (st, key, len(rec["lv"]), (" · excluded: " + ",".join(bad)) if bad else ""))
+            if stop:
+                break
+        for ym, recs in months.items():
+            save_month(store, st, ym, recs)
+        if added:
+            save_index(store, st, keys)
+            save_qc(store, st, qc)
+        print("%s: %d new" % (st, len(added)))
+
+
+# ---------------------------------------------------------------- IGRA year-to-date
+def igra_y2d_file(st, workdir):
+    req = urllib.request.Request(IGRA_Y2D, headers={"User-Agent": UA})
+    listing = urllib.request.urlopen(req, timeout=120).read().decode("utf-8", "replace")
+    names = sorted(set(re.findall(r"GRM000%s-data-beg\d{4}\.txt\.zip" % st, listing)))
+    if not names:
+        raise RuntimeError("no IGRA year-to-date file for " + st)
+    req = urllib.request.Request(IGRA_Y2D + names[-1], headers={"User-Agent": UA})
+    data = urllib.request.urlopen(req, timeout=300).read()
+    z = zipfile.ZipFile(io.BytesIO(data))
+    inner = z.namelist()[0]
+    path = os.path.join(workdir, inner)
+    with open(path, "wb") as f:
+        f.write(z.read(inner))
+    return path
+
+
+def run_igra(store, stations):
+    from multiprocessing import Pool
+    for st in stations:
+        work = tempfile.mkdtemp(prefix="igra_")
+        path = igra_y2d_file(st, work)
+        items = [(h, r, STATIONS[st]) for h, r in read_igra(path)]
+        new = {}
+        with Pool(max(1, (os.cpu_count() or 2))) as pool:
+            for res in pool.imap(process, items, chunksize=20):
+                if res and res["t"][8:] in ("00", "12"):          # 06 UTC is not kept
+                    if res["t"] not in new or len(res["lv"]) > len(new[res["t"]]["lv"]):
+                        new[res["t"]] = res
+        if not new:
+            print("%s: IGRA file empty" % st)
+            continue
+        k0, k1 = min(new), max(new)
+        keys = load_index(store, st)
+        qc = load_qc(store, st)
+        dropped = [k for k in keys if k0 <= k <= k1]
+        # every month in [k0, k1]: replace its content in that span with IGRA's
+        ym, ylast = (int(k0[:4]), int(k0[4:6])), (int(k1[:4]), int(k1[4:6]))
+        while ym <= ylast:
+            key = "%04d%02d0100" % ym
+            old = load_month(store, st, key)
+            recs = {k: s for k, s in old.items() if not (k0 <= k <= k1)}
+            for k, s in new.items():
+                if k[:6] == key[:6]:
+                    recs[k] = s
+            if recs or old:
+                save_month(store, st, key, recs)
+            ym = (ym[0] + (ym[1] == 12), ym[1] % 12 + 1)
+        for k in dropped:
+            keys.discard(k); qc.pop(k, None)
+        for k, s in new.items():
+            keys.add(k)
+            bad = light_qc(store, st, s)
+            if bad:
+                qc[k] = bad
+        save_index(store, st, keys)
+        save_qc(store, st, qc)
+        print("%s: IGRA %s–%s · %d soundings (replaced %d)" % (st, k0, k1, len(new), len(dropped)))
+
+        # climatology: needs every month file of the station
+        for fn in store.listdir(st):
+            if fn.endswith(".json.gz"):
+                store.get(st + "/" + fn)
+        subprocess.run([sys.executable, os.path.join(HERE, "build_climo.py"), store.cache, st], check=True)
+        with open(store.path(st + "/climo.json"), "rb") as f:
+            store.write(st + "/climo.json", f.read())
+
+
+# ---------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("mode", choices=("wyoming", "igra"))
+    ap.add_argument("--since", default="")
+    ap.add_argument("--stations", default=",".join(STATIONS))
+    ap.add_argument("--local", default="")
+    a = ap.parse_args()
+    stations = [s for s in a.stations.split(",") if s in STATIONS]
+    store = Store(a.local or None)
+    try:
+        if a.mode == "wyoming":
+            since = dt.date.fromisoformat(a.since) if a.since else dt.datetime.now(dt.timezone.utc).replace(tzinfo=None).date() - dt.timedelta(days=1)
+            run_wyoming(store, stations, since)
+        else:
+            run_igra(store, stations)
+    finally:
+        store.commit()
+
+
+if __name__ == "__main__":
+    main()
