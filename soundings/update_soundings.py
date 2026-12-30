@@ -24,6 +24,7 @@ greys them out in «Σύγκριση με το παρελθόν».
 
 FTPS settings come from environment variables (GitHub secrets):
   SND_FTP_HOST, SND_FTP_USER, SND_FTP_PASS
+  SND_FTP_CERT_NAME  name on the server's TLS certificate, if it differs from SND_FTP_HOST
   SND_FTP_DIR   path of private_data/soundings as seen after the FTP login
 
 Usage:
@@ -58,6 +59,10 @@ class Store:
             ctx = ssl.create_default_context()
             self.ftp = ftplib.FTP_TLS(context=ctx, timeout=60)
             self.ftp.connect(os.environ["SND_FTP_HOST"], 21)
+            # the server's certificate is issued for the hosting server's name, not ftp.e-kairos.gr:
+            # connect to SND_FTP_HOST, check the certificate against SND_FTP_CERT_NAME (as publish_aither.py does)
+            if os.environ.get("SND_FTP_CERT_NAME"):
+                self.ftp.host = os.environ["SND_FTP_CERT_NAME"]
             self.ftp.login(os.environ["SND_FTP_USER"], os.environ["SND_FTP_PASS"])
             self.ftp.prot_p()
             self.ftp.set_pasv(True)
