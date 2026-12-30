@@ -15,7 +15,7 @@ Two modes, both working on the server folder private_data/soundings/ over FTPS
             and replaces EVERYTHING in the period it covers (first to last IGRA
             sounding) with the IGRA version: Wyoming copies are dropped, including
             Wyoming soundings that IGRA does not have. Soundings after IGRA's last
-            one are left alone. Then rebuilds climo.json and cycle.json (build_climo.py).
+            one are left alone. Then rebuilds climo.json, cycle.json and heat_t850.json (build_climo.py).
 
 New soundings get the checks that need no neighbouring soundings: physical
 bounds, the hydrostatic layer check (build_pct.py), and a robust z-score against
@@ -407,7 +407,7 @@ def run_igra(store, stations):
             if fn.endswith(".json.gz"):
                 store.get(st + "/" + fn)
         subprocess.run([sys.executable, os.path.join(HERE, "build_climo.py"), store.cache, st], check=True)
-        for fn in ("climo.json", "cycle.json"):
+        for fn in ("climo.json", "cycle.json", "heat_t850.json"):
             with open(store.path(st + "/" + fn), "rb") as f:
                 store.write(st + "/" + fn, f.read())
 

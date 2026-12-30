@@ -5,7 +5,8 @@ build_climo.py — thunderstorm and snow climatology for the e-kairos.gr soundin
 
 Reads the month files (build_soundings.py) and qc.json (build_pct.py) of one station and
 writes OUT/STATION/climo.json for /radiovoliseis/kataigides-xioni/ and
-OUT/STATION/cycle.json for /radiovoliseis/etisios-kyklos/ (annual cycle and monthly records).
+OUT/STATION/cycle.json for /radiovoliseis/etisios-kyklos/ (annual cycle and monthly records), and
+OUT/STATION/heat_t850.json (checked 12 UTC T850 of each day) for cronjobs/build_heat.php.
 
 Rates (percentages) use one time of day at a time (00 or 12 UTC, launches within ±1 h
 count), so changes in how often soundings were launched do not distort them; a month,
@@ -181,6 +182,15 @@ def build_cycle(rows, sdir, st, y0, y1):
                 r["frz"] = None; spikes["frz_t700"] = spikes.get("frz_t700", 0) + 1
     spikes["t850_lapse"] = n_lapse
     print("  spikes dropped:", spikes, "· without neighbours:", n_lone)
+
+    # heat_t850.json: one checked 12 UTC T850 per day, for cronjobs/build_heat.php (Καύσωνες page)
+    seen = {}
+    for r in rows:
+        if r["hc"] == "12" and r["t850"] is not None and r["day"] not in seen:
+            seen[r["day"]] = [r["t850"], r["k"]]
+    with open(os.path.join(sdir, "heat_t850.json"), "w") as f:
+        json.dump({"station": st, "upto": max(r["k"] for r in rows),
+                   "days": {d.isoformat(): v for d, v in sorted(seen.items())}}, f, separators=(",", ":"))
 
     res = {"station": st, "y0": y0, "y1": y1, "hours": {}, "spikes": spikes}
     for hc in HOUR_CLASSES:
