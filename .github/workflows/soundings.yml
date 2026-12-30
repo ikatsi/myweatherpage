@@ -1,15 +1,12 @@
 # .github/workflows/soundings.yml — keeps the sounding corpus of e-kairos.gr up to date.
-#   twice a day : new 00/12 UTC soundings from the University of Wyoming (marked as provisional)
-#   monthly     : NOAA IGRA v2 replaces everything it covers, then climo.json is rebuilt
+# Started by cronjobs/trigger_soundings.php (EasyCron), or by hand with "Run workflow":
+#   mode wyoming : new 00/12 UTC soundings from the University of Wyoming (marked as provisional)
+#   mode igra    : NOAA IGRA v2 replaces everything it covers, then climo.json is rebuilt
 # Scripts: soundings/ in this repository (build_soundings.py, build_pct.py, build_climo.py,
 # update_soundings.py). Secrets: SND_FTP_HOST, SND_FTP_USER, SND_FTP_PASS, SND_FTP_DIR.
 name: Soundings
 
 on:
-  schedule:
-    - cron: '37 3 * * *'     # 00 UTC soundings
-    - cron: '37 15 * * *'    # 12 UTC soundings
-    - cron: '43 4 3 * *'     # monthly IGRA replacement, 3rd of the month
   workflow_dispatch:
     inputs:
       mode:
@@ -43,7 +40,7 @@ jobs:
           SND_FTP_USER: ${{ secrets.SND_FTP_USER }}
           SND_FTP_PASS: ${{ secrets.SND_FTP_PASS }}
           SND_FTP_DIR: ${{ secrets.SND_FTP_DIR }}
-          MODE: ${{ github.event.schedule == '43 4 3 * *' && 'igra' || inputs.mode || 'wyoming' }}
+          MODE: ${{ inputs.mode || 'wyoming' }}
           SINCE: ${{ inputs.since }}
         run: |
           cd soundings
