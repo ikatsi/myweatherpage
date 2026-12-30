@@ -1,7 +1,9 @@
 # .github/workflows/soundings.yml — keeps the sounding corpus of e-kairos.gr up to date.
 # Started by cronjobs/trigger_soundings.php (EasyCron), or by hand with "Run workflow":
-#   mode wyoming : new 00/12 UTC soundings from the University of Wyoming (marked as provisional)
-#   mode igra    : NOAA IGRA v2 replaces everything it covers, then climo.json is rebuilt
+#   mode wyoming : 00/12 UTC soundings from the University of Wyoming that the corpus lacks
+#                  (marked as provisional); since/until/hours/stations allow filling past gaps
+#   mode igra    : NOAA IGRA v2 replaces the soundings it has (Wyoming copies included) and
+#                  keeps the rest; then climo.json, cycle.json and heat_t850.json are rebuilt
 # Scripts: soundings/ in this repository (build_soundings.py, build_pct.py, build_climo.py,
 # update_soundings.py). Secrets: SND_FTP_HOST, SND_FTP_CERT_NAME, SND_FTP_USER, SND_FTP_PASS, SND_FTP_DIR.
 name: Soundings
@@ -18,6 +20,18 @@ on:
         description: 'wyoming only: first date to check (YYYY-MM-DD); empty = yesterday'
         type: string
         default: ''
+      until:
+        description: 'wyoming only: last date to check (YYYY-MM-DD); empty = today'
+        type: string
+        default: ''
+      hours:
+        description: 'wyoming only: 00, 12 or 00,12'
+        type: string
+        default: '00,12'
+      stations:
+        description: 'comma-separated WMO ids'
+        type: string
+        default: '16716,16622,16754'
 
 concurrency:
   group: soundings
@@ -41,12 +55,16 @@ jobs:
           SND_FTP_PASS: ${{ secrets.SND_FTP_PASS }}
           SND_FTP_DIR: ${{ secrets.SND_FTP_DIR }}
           SND_FTP_CERT_NAME: ${{ secrets.SND_FTP_CERT_NAME }}
+          PYTHONUNBUFFERED: '1'
           MODE: ${{ inputs.mode || 'wyoming' }}
           SINCE: ${{ inputs.since }}
+          UNTIL: ${{ inputs.until }}
+          HOURS: ${{ inputs.hours || '00,12' }}
+          STATIONS: ${{ inputs.stations || '16716,16622,16754' }}
         run: |
           cd soundings
-          if [ "$MODE" = "wyoming" ] && [ -n "$SINCE" ]; then
-            python3 update_soundings.py wyoming --since "$SINCE"
+          if [ "$MODE" = "wyoming" ]; then
+            python3 update_soundings.py wyoming --since "$SINCE" --until "$UNTIL" --hours "$HOURS" --stations "$STATIONS"
           else
-            python3 update_soundings.py "$MODE"
+            python3 update_soundings.py igra --stations "$STATIONS"
           fi
