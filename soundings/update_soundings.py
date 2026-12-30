@@ -11,11 +11,10 @@ Two modes, both working on the server folder private_data/soundings/ over FTPS
             exactly like build_soundings.py and adds them, marked "src":"wyo".
             Runs twice a day (GitHub Actions). 06 UTC is never fetched.
 
-  igra      Monthly. Downloads NOAA IGRA v2 "year-to-date" file of each station,
-            and replaces EVERYTHING in the period it covers (first to last IGRA
-            sounding) with the IGRA version: Wyoming copies are dropped, including
-            Wyoming soundings that IGRA does not have. Soundings after IGRA's last
-            one are left alone. Then rebuilds climo.json, cycle.json and heat_t850.json (build_climo.py).
+  igra      Monthly. Downloads NOAA IGRA v2 "year-to-date" file of each station.
+            Every IGRA sounding replaces the stored one of the same time (a Wyoming
+            copy within 2 hours included). Stored soundings that IGRA does not have,
+            Wyoming ones included, are kept as they are. Then rebuilds climo.json, cycle.json and heat_t850.json (build_climo.py).
 
 New soundings get the checks that need no neighbouring soundings: physical
 bounds, the hydrostatic layer check (build_pct.py), and a robust z-score against
@@ -385,29 +384,37 @@ def run_igra(store, stations):
         k0, k1 = min(new), max(new)
         keys = load_index(store, st)
         qc = load_qc(store, st)
-        dropped = [k for k in keys if k0 <= k <= k1]
-        # every month in [k0, k1]: replace its content in that span with IGRA's
-        ym, ylast = (int(k0[:4]), int(k0[4:6])), (int(k1[:4]), int(k1[4:6]))
-        while ym <= ylast:
-            key = "%04d%02d0100" % ym
-            old = load_month(store, st, key)
-            recs = {k: s for k, s in old.items() if not (k0 <= k <= k1)}
-            for k, s in new.items():
-                if k[:6] == key[:6]:
-                    recs[k] = s
-            if recs or old:
-                save_month(store, st, key, recs)
-            ym = (ym[0] + (ym[1] == 12), ym[1] % 12 + 1)
-        for k in dropped:
-            keys.discard(k); qc.pop(k, None)
-        for k, s in new.items():
-            keys.add(k)
-            bad = light_qc(store, st, s)
-            if bad:
-                qc[k] = bad
+
+        def same_time(a, b):            # within 2 hours: the same launch under two nominal hours
+            ta = dt.datetime.strptime(a, "%Y%m%d%H"); tb = dt.datetime.strptime(b, "%Y%m%d%H")
+            return abs((ta - tb).total_seconds()) <= 7200
+
+        # IGRA's soundings replace the stored ones with the same time (Wyoming copies included);
+        # stored soundings IGRA does not have are kept as they are (Wyoming ones stay marked "wyo")
+        months_new = {}
+        for k in new:
+            months_new.setdefault(k[:6], []).append(k)
+        replaced = kept_wyo = 0
+        for ym in sorted(months_new):
+            key = ym + "0100"
+            recs = load_month(store, st, key)
+            for k in months_new[ym]:
+                for ok in [ok for ok in recs if ok != k and recs[ok].get("src") == "wyo" and same_time(ok, k)]:
+                    del recs[ok]; keys.discard(ok); qc.pop(ok, None); replaced += 1
+                if k in recs:
+                    replaced += 1
+                recs[k] = new[k]
+                keys.add(k)
+                qc.pop(k, None)
+                bad = light_qc(store, st, new[k])
+                if bad:
+                    qc[k] = bad
+            kept_wyo += sum(1 for s in recs.values() if s.get("src") == "wyo")
+            save_month(store, st, key, recs)
         save_index(store, st, keys)
         save_qc(store, st, qc)
-        print("%s: IGRA %s–%s · %d soundings (replaced %d)" % (st, k0, k1, len(new), len(dropped)))
+        print("%s: IGRA %s–%s · %d soundings (replaced %d; Wyoming soundings IGRA lacks, kept: %d)"
+              % (st, k0, k1, len(new), replaced, kept_wyo))
 
         # climatology: needs every month file of the station
         for fn in store.listdir(st):
