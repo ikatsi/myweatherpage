@@ -28,7 +28,8 @@ FTPS settings come from environment variables (GitHub secrets):
   SND_FTP_DIR   path of private_data/soundings as seen after the FTP login
 
 Usage:
-  python3 update_soundings.py wyoming [--since YYYY-MM-DD] [--stations 16716,16622,16754] [--local DIR]
+  python3 update_soundings.py wyoming [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--hours 00,12]
+                                      [--stations 16716,16622,16754] [--max-minutes 80] [--local DIR]
   python3 update_soundings.py igra [--stations ...] [--local DIR]
 """
 import argparse, datetime as dt, ftplib, gzip, html, io, json, math, os, re, ssl, subprocess
@@ -276,11 +277,13 @@ def wyo_levels(page, want):
     return out or None
 
 
-def run_wyoming(store, stations, since):
+def run_wyoming(store, stations, since, until=None, hours=HOURS, max_minutes=80):
     now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    t_end = time.time() + max_minutes * 60          # stop asking in time to upload what was found
     days = []
     d = since
-    while d <= now.date():
+    last = min(until, now.date()) if until else now.date()
+    while d <= last:
         days.append(d)
         d += dt.timedelta(days=1)
     stop = False
@@ -291,7 +294,11 @@ def run_wyoming(store, stations, since):
         qc = load_qc(store, st)
         months, added = {}, []
         for day in days:
-            for hh in HOURS:
+            if time.time() > t_end:
+                print("  time limit reached: stopping; run again to continue")
+                stop = True
+                break
+            for hh in hours:
                 want = dt.datetime(day.year, day.month, day.day, hh)
                 key = want.strftime("%Y%m%d%H")
                 if key in keys or now < want + dt.timedelta(minutes=WYO_READY_MIN):
@@ -419,13 +426,18 @@ def main():
     ap.add_argument("--since", default="")
     ap.add_argument("--stations", default=",".join(STATIONS))
     ap.add_argument("--local", default="")
+    ap.add_argument("--until", default="", help="wyoming: last date to check (YYYY-MM-DD)")
+    ap.add_argument("--hours", default="00,12", help="wyoming: 00, 12 or 00,12")
+    ap.add_argument("--max-minutes", type=int, default=80, help="wyoming: stop requesting after this long")
     a = ap.parse_args()
     stations = [s for s in a.stations.split(",") if s in STATIONS]
     store = Store(a.local or None)
     try:
         if a.mode == "wyoming":
             since = dt.date.fromisoformat(a.since) if a.since else dt.datetime.now(dt.timezone.utc).replace(tzinfo=None).date() - dt.timedelta(days=1)
-            run_wyoming(store, stations, since)
+            until = dt.date.fromisoformat(a.until) if a.until else None
+            hours = tuple(h for h in (0, 12) if "%02d" % h in a.hours.split(","))
+            run_wyoming(store, stations, since, until, hours or HOURS, a.max_minutes)
         else:
             run_igra(store, stations)
     finally:
