@@ -3,7 +3,7 @@
 #   mode wyoming : new 00/12 UTC soundings from the University of Wyoming (marked as provisional)
 #   mode igra    : NOAA IGRA v2 replaces everything it covers, then climo.json is rebuilt
 # Scripts: soundings/ in this repository (build_soundings.py, build_pct.py, build_climo.py,
-# update_soundings.py). Secrets: SND_FTP_HOST, SND_FTP_USER, SND_FTP_PASS, SND_FTP_DIR.
+# update_soundings.py). Secrets: SND_FTP_HOST, SND_FTP_CERT_NAME, SND_FTP_USER, SND_FTP_PASS, SND_FTP_DIR.
 name: Soundings
 
 on:
@@ -40,6 +40,7 @@ jobs:
           SND_FTP_USER: ${{ secrets.SND_FTP_USER }}
           SND_FTP_PASS: ${{ secrets.SND_FTP_PASS }}
           SND_FTP_DIR: ${{ secrets.SND_FTP_DIR }}
+          SND_FTP_CERT_NAME: ${{ secrets.SND_FTP_CERT_NAME }}
           MODE: ${{ inputs.mode || 'wyoming' }}
           SINCE: ${{ inputs.since }}
         run: |
