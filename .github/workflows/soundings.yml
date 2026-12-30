@@ -1,0 +1,54 @@
+# .github/workflows/soundings.yml — keeps the sounding corpus of e-kairos.gr up to date.
+#   twice a day : new 00/12 UTC soundings from the University of Wyoming (marked as provisional)
+#   monthly     : NOAA IGRA v2 replaces everything it covers, then climo.json is rebuilt
+# Scripts: soundings/ in this repository (build_soundings.py, build_pct.py, build_climo.py,
+# update_soundings.py). Secrets: SND_FTP_HOST, SND_FTP_USER, SND_FTP_PASS, SND_FTP_DIR.
+name: Soundings
+
+on:
+  schedule:
+    - cron: '37 3 * * *'     # 00 UTC soundings
+    - cron: '37 15 * * *'    # 12 UTC soundings
+    - cron: '43 4 3 * *'     # monthly IGRA replacement, 3rd of the month
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'wyoming or igra'
+        type: choice
+        options: [wyoming, igra]
+        default: wyoming
+      since:
+        description: 'wyoming only: first date to check (YYYY-MM-DD); empty = yesterday'
+        type: string
+        default: ''
+
+concurrency:
+  group: soundings
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: pip install "metpy==1.7.1" numpy
+      - name: Update
+        env:
+          SND_FTP_HOST: ${{ secrets.SND_FTP_HOST }}
+          SND_FTP_USER: ${{ secrets.SND_FTP_USER }}
+          SND_FTP_PASS: ${{ secrets.SND_FTP_PASS }}
+          SND_FTP_DIR: ${{ secrets.SND_FTP_DIR }}
+          MODE: ${{ github.event.schedule == '43 4 3 * *' && 'igra' || inputs.mode || 'wyoming' }}
+          SINCE: ${{ inputs.since }}
+        run: |
+          cd soundings
+          if [ "$MODE" = "wyoming" ] && [ -n "$SINCE" ]; then
+            python3 update_soundings.py wyoming --since "$SINCE"
+          else
+            python3 update_soundings.py "$MODE"
+          fi
