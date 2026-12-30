@@ -4,7 +4,8 @@
 build_climo.py — thunderstorm and snow climatology for the e-kairos.gr sounding pages.
 
 Reads the month files (build_soundings.py) and qc.json (build_pct.py) of one station and
-writes OUT/STATION/climo.json for /radiovoliseis/kataigides-xioni/.
+writes OUT/STATION/climo.json for /radiovoliseis/kataigides-xioni/ and
+OUT/STATION/cycle.json for /radiovoliseis/etisios-kyklos/ (annual cycle and monthly records).
 
 Rates (percentages) use one time of day at a time (00 or 12 UTC, launches within ±1 h
 count), so changes in how often soundings were launched do not distort them; a month,
@@ -128,6 +129,125 @@ def episodes(items, keyfn, better):
     return best
 
 
+CYCLE_VARS = ("t850", "frz", "pw", "ml")
+CYCLE_WINDOW = 7      # ± days, as for the percentiles
+CYCLE_MIN_N = 150
+SPIKE_LIMITS = (("t850", 8.0, None), ("t500", 8.0, None), ("th5", 120.0, None), ("frz", 1500.0, None), ("pw", 12.0, None))
+
+
+def build_cycle(rows, sdir, st, y0, y1):
+    """cycle.json for /radiovoliseis/etisios-kyklos/: the annual cycle of each value (per time of
+    day, ±7 days, all years), the records of each month (every sounding) and two more episode
+    lists (warmest T850, highest PW)."""
+    # records and extremes need confirmation: a value is dropped when it differs from every
+    # sounding within 36 h by more than the limit (a spike that the neighbours do not show),
+    # or when there is no other sounding within 36 h to confirm it.
+    # Note: this pass runs before the lapse-rate check, so a T500 dropped here also
+    # removes a high freezing level from the same sounding (see below).
+    # CAPE is left out of this test: it changes too fast between soundings.
+    import copy
+    rows = sorted((copy.copy(r) for r in rows), key=lambda r: r["t"])
+    times = [r["t"] for r in rows]
+    import bisect
+    spikes = {}; n_lone = {}
+    for v, lim, ratio in SPIKE_LIMITS:
+        n_drop = 0
+        for i, r in enumerate(rows):
+            if r[v] is None:
+                continue
+            lo = bisect.bisect_left(times, r["t"] - dt.timedelta(hours=36))
+            hi = bisect.bisect_right(times, r["t"] + dt.timedelta(hours=36))
+            nb = [rows[j][v] for j in range(lo, hi) if j != i and rows[j][v] is not None]
+            if not nb:
+                r[v] = None; n_lone[v] = n_lone.get(v, 0) + 1     # nothing to confirm it: not used here
+            elif all(abs(r[v] - x) > lim for x in nb):
+                r[v] = None; n_drop += 1
+        spikes[v] = n_drop
+    # physically impossible: 850–700 hPa layer cooling faster than 10 °C/km -> T850 wrong;
+    # the freezing level is not trusted when T500 failed (a warm T500 lifts it by kilometres)
+    n_lapse = 0
+    for r in rows:
+        if None not in (r["t850"], r["t700"], r["z850"], r["z700"]) and r["z700"] > r["z850"]:
+            if (r["t850"] - r["t700"]) / ((r["z700"] - r["z850"]) / 1000.0) > 10.0:
+                r["t850"] = None; n_lapse += 1
+        if r["t500"] is None:
+            r["frz"] = None if (r["frz"] is not None and r["frz"] > 3000) else r["frz"]
+        # a freezing level far above what T700 allows (6.5 °C/km above 700 hPa) means a wrong
+        # temperature higher up
+        if r["frz"] is not None and None not in (r["t700"], r["z700"]) and r["t700"] > 0:
+            zsfc = r["z850"] - 1450 if r["z850"] is not None else 0
+            est = r["z700"] + r["t700"] / 6.5 * 1000.0 - max(0, zsfc)
+            if r["frz"] - est > 1000:
+                r["frz"] = None; spikes["frz_t700"] = spikes.get("frz_t700", 0) + 1
+    spikes["t850_lapse"] = n_lapse
+    print("  spikes dropped:", spikes, "· without neighbours:", n_lone)
+
+    res = {"station": st, "y0": y0, "y1": y1, "hours": {}, "spikes": spikes}
+    for hc in HOUR_CLASSES:
+        seen = set(); R = []
+        for r in sorted((r for r in rows if r["hc"] == hc), key=lambda r: r["k"]):
+            if r["day"] not in seen:
+                seen.add(r["day"]); R.append(r)
+        doy = np.array([(dt.date(2000, r["day"].month, r["day"].day) - dt.date(2000, 1, 1)).days for r in R])
+        H = {}
+        for v in CYCLE_VARS:
+            vals = np.array([np.nan if r[v] is None else float(r[v]) for r in R])
+            keys = [r["k"] for r in R]
+            ok = ~np.isnan(vals)
+            out = []
+            for d in range(366):
+                dist = np.minimum(np.abs(doy - d), 366 - np.abs(doy - d))
+                m = ok & (dist <= CYCLE_WINDOW)
+                n = int(m.sum())
+                if n < CYCLE_MIN_N:
+                    out.append(None)
+                    continue
+                vv = vals[m]; idx = np.where(m)[0]
+                p10, p50, p90, p99 = np.percentile(vv, [10, 50, 90, 99])
+                i0 = idx[int(np.argmin(vv))]; i1 = idx[int(np.argmax(vv))]
+                dec = 1 if v in ("t850", "pw") else 0
+                out.append([n, round(float(p10), dec), round(float(p50), dec), round(float(p90), dec),
+                            round(float(p99), dec), round(float(vals[i0]), dec), keys[i0],
+                            round(float(vals[i1]), dec), keys[i1]])
+            H[v] = out
+        res["hours"][hc] = H
+
+    # records of each month, every sounding
+    def rec(L, v, lo):
+        c = [r for r in L if r[v] is not None]
+        if not c:
+            return None
+        if v == "frz" and lo:      # lowest freezing level: ties at the ground broken by the coldest T850
+            r = min(c, key=lambda r: (r["frz"], r["t850"] if r["t850"] is not None else 99))
+        else:
+            r = (min if lo else max)(c, key=lambda r: r[v])
+        return [r[v], r["k"]]
+    months = {}
+    for m in range(1, 13):
+        L = [r for r in rows if r["t"].month == m]
+        months[str(m)] = {"n": len(L),
+                          "t850_lo": rec(L, "t850", True), "t850_hi": rec(L, "t850", False),
+                          "th5_lo": rec(L, "th5", True), "th5_hi": rec(L, "th5", False),
+                          "frz_lo": rec(L, "frz", True), "frz_hi": rec(L, "frz", False),
+                          "pw_hi": rec(L, "pw", False), "ml_hi": rec(L, "ml", False)}
+    res["months"] = months
+
+    warm = [(r["t"], r) for r in rows if r["t850"] is not None]
+    thr = float(np.percentile([r["t850"] for _, r in warm], 98))
+    best = episodes([c for c in warm if c[1]["t850"] >= thr], lambda r: r["t850"], lambda v: v)
+    best.sort(key=lambda r: -r["t850"])
+    res["top_warm"] = [[r["k"], r["t850"], r["th5"], r["frz"]] for r in best[:TOP]]
+    wet = [(r["t"], r) for r in rows if r["pw"] is not None]
+    thr = float(np.percentile([r["pw"] for _, r in wet], 98))
+    best = episodes([c for c in wet if c[1]["pw"] >= thr], lambda r: r["pw"], lambda v: v)
+    best.sort(key=lambda r: -r["pw"])
+    res["top_pw"] = [[r["k"], r["pw"], r["t850"], r["ml"]] for r in best[:TOP]]
+
+    with open(os.path.join(sdir, "cycle.json"), "w") as f:
+        json.dump(res, f, separators=(",", ":"))
+    print("  cycle.json written")
+
+
 def main():
     out, st = sys.argv[1], sys.argv[2]
     sdir = os.path.join(out, st)
@@ -149,7 +269,11 @@ def main():
              "pw": x.get("pw") if "pw" not in bad else None,
              "t850": x.get("t850") if "t850" not in bad else None,
              "th5": x.get("th5") if "th5" not in bad else None,
-             "wbz": x.get("wbz"), "wn": x.get("wnose")}
+             "wbz": x.get("wbz"), "wn": x.get("wnose"),
+             "frz": x.get("frz") if x.get("frz") is not None and 0 <= x["frz"] <= 6500 else None,
+             "t700": x.get("t700") if "t700" not in bad else None,
+             "t500": x.get("t500") if "t500" not in bad else None,
+             "z850": x.get("z850"), "z700": x.get("z700")}
         # implausible CAPE (almost always a wrong dew point): MLCAPE > 4000 J/kg, MUCAPE > 5500 J/kg,
         # or MUCAPE more than 3000 J/kg above MLCAPE (an isolated "moist" level aloft)
         if ("th8" in bad or "t850" in bad) and (r["ml"] is not None or r["mu"] is not None):
@@ -267,6 +391,7 @@ def main():
 
     with open(os.path.join(sdir, "climo.json"), "w") as f:
         json.dump(res, f, separators=(",", ":"))
+    build_cycle(rows, sdir, st, res["y0"], res["y1"])
     print("  climo.json written; winters:", len(wins), "· top_cape", len(res["top_cape"]), "· top_cold", len(res["top_cold"]))
 
 
