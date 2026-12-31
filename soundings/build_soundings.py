@@ -215,6 +215,170 @@ def process(item):
     for i in np.where(wm)[0]:
         out["w"].append([r1(p[i]), r0(ws[i] * 1.943844), r0(wd[i]), r0(z[i] - z_sfc) if not np.isnan(z[i]) else None])
 
+    return compute_indices(out, z_sfc, p_sfc)
+
+
+# ---------------------------------------------------------------- parcels (virtual temperature)
+RD = 287.04
+
+
+def mixr(td_c, p_hpa):
+    """Mixing ratio (kg/kg) from dew point (°C) and pressure (hPa)."""
+    e = 6.112 * np.exp(17.67 * td_c / (td_c + 243.5))
+    return 0.622 * e / (p_hpa - e)
+
+
+def tvirt(t_c, w):
+    """Virtual temperature (K)."""
+    return (t_c + 273.15) * (1.0 + w / 0.622) / (1.0 + w)
+
+# Moist adiabat as in SHARPpy / thundeR (Wobus function): slightly warmer parcels
+# than MetPy's exact pseudo-adiabat, so CAPE matches the published thresholds.
+ROCP = 0.28571426
+
+
+def _wobf(t):
+    t = t - 20.0
+    if t <= 0:
+        npol = 1 + t * (-8.8416605e-3 + t * (1.4714143e-4 + t * (-9.671989e-7 + t * (-3.2607217e-8 + t * (-3.8598073e-10)))))
+        return 15.13 / (npol ** 4)
+    ppol = t * (4.9618922e-07 + t * (-6.1059365e-09 + t * (3.9401551e-11 + t * (-1.2588129e-13 + t * (1.6688280e-16)))))
+    ppol = 1 + t * (3.6182989e-03 + t * (-1.3603273e-05 + ppol))
+    return (29.93 / ppol ** 4) + (0.96 * t) - 14.8
+
+
+def _satlift(p, thetam):
+    if abs(p - 1000.0) < 1e-6:
+        return thetam
+    pwrp = (p / 1000.0) ** ROCP
+    t1 = (thetam + 273.15) * pwrp - 273.15
+    e1 = _wobf(t1) - _wobf(thetam)
+    rate = 1.0
+    eor = 999.0
+    t2 = t1
+    for _ in range(50):
+        if abs(eor) <= 0.1:
+            break
+        t2 = t1 - e1 * rate
+        e2 = (t2 + 273.15) / pwrp - 273.15
+        e2 += _wobf(t2) - _wobf(e2) - thetam
+        eor = e2 * rate
+        rate = (t2 - t1) / (e2 - e1) if e2 != e1 else 1.0
+        t1, e1 = t2, e2
+    return t2 - eor
+
+
+def sharp_parcel(p0, t0, d0, pres):
+    """Parcel temperature (°C) at the pressures pres, and the LCL pressure, the SHARPpy way."""
+    s = t0 - d0
+    tlcl = t0 - s * (1.2185 + 0.001278 * t0 + s * (-0.00219 + 1.173e-5 * s - 0.0000052 * t0))
+    th = (t0 + 273.15) * (1000.0 / p0) ** ROCP
+    plcl = 1000.0 / ((th / (tlcl + 273.15)) ** (1.0 / ROCP))
+    thm = (th - 273.15) - _wobf(th - 273.15) + _wobf(tlcl)
+    out = np.empty(len(pres))
+    for i, p in enumerate(pres):
+        out[i] = th * (p / 1000.0) ** ROCP - 273.15 if p >= plcl else _satlift(p, thm)
+    return out, plcl
+
+
+def parcel_v(Pd, Td, Tdd, Zd, z_sfc, p0, t0, d0):
+    """CAPE/CIN (J/kg) with the virtual-temperature correction, and LCL/LFC/EL
+    (pressure and height above ground) for a parcel lifted from p0 (hPa) with
+    temperature t0 and dew point d0 (°C). Same definitions as thundeR / SHARPpy:
+    CAPE = positive area between LFC and EL, CIN = negative area below the LFC."""
+    import metpy.calc as mc
+    from metpy.units import units
+    res = {}
+    ptop = max(100.0, float(Pd[-1]))
+    if p0 <= ptop + 50:
+        return res
+    # parcel on a coarse ln-p grid (MetPy), then on a fine grid (linear in ln p)
+    coarse = np.exp(np.linspace(math.log(p0), math.log(ptop), 90))
+    tpc, lclp = sharp_parcel(p0, t0, d0, coarse)
+    fine = np.exp(np.linspace(math.log(p0), math.log(ptop), 700))
+    lnf = -np.log(fine)
+    tp = np.interp(lnf, -np.log(coarse), tpc)
+    w0 = float(mixr(np.array(d0), np.array(p0)))
+    wp = np.where(fine >= lclp, w0, mixr(tp, fine))
+    ok = ~np.isnan(Tdd)
+    te = np.interp(lnf, -np.log(Pd), Td)
+    de = np.interp(lnf, -np.log(Pd[ok]), Tdd[ok])
+    we = mixr(de, fine)
+    we[fine < Pd[ok][-1]] = 0.0          # no dew point reported aloft: treated as dry (negligible there)
+    b = tvirt(tp, wp) - tvirt(te, we)    # buoyancy (K)
+    dl = np.diff(np.log(fine)) * -1.0                     # > 0 going up
+    bm = 0.5 * (b[1:] + b[:-1])
+    pos = b > 0
+    # LFC: lowest level at or above the LCL where the parcel becomes (and is) warmer
+    above = np.where((fine <= lclp) & pos)[0]
+    lfc_i = int(above[0]) if len(above) else None
+    res["lclp"] = lclp
+    if lfc_i is None:
+        res.update(cape=0.0, cin=0.0)
+        return res
+    # EL: top of the last positive layer
+    el_i = int(np.where(pos)[0][-1])
+    seg = slice(lfc_i, el_i)
+    cape = RD * float(np.sum(np.clip(bm[seg], 0, None) * dl[seg]))
+    cin = RD * float(np.sum(np.clip(bm[:lfc_i], None, 0) * dl[:lfc_i]))
+    res.update(cape=cape, cin=cin, lfcp=float(fine[lfc_i]),
+               elp=float(fine[el_i]) if el_i < len(fine) - 1 else None)
+    return res
+
+
+def dcape_sharp(P, Tt, TD):
+    """DCAPE (J/kg) the SHARPpy / thundeR way: the 100-hPa layer with the lowest mean
+    theta-e within the lowest 400 hPa; its mean air, at wet-bulb temperature, descends
+    moist-adiabatically to the ground."""
+    import metpy.calc as mc
+    from metpy.units import units
+    ok = ~np.isnan(TD)
+    Pd, Td, Dd = P[ok], Tt[ok], TD[ok]
+    ps = float(P[0])
+    if len(Pd) < 5 or Pd[-1] > ps - 400:
+        return None
+    best = None
+    for ptop in np.arange(ps - 100, ps - 401, -10):
+        g = np.linspace(ptop + 100, ptop, 11)
+        tt = np.interp(-np.log(g), -np.log(Pd), Td)
+        dd = np.interp(-np.log(g), -np.log(Pd), Dd)
+        te = float(np.mean(mc.equivalent_potential_temperature(g * units.hPa, tt * units.degC, dd * units.degC).m))
+        if best is None or te < best[0]:
+            best = (te, ptop + 50, float(np.mean(tt)), float(np.mean(dd)))
+    _, pm, tm, dm = best
+    tw = float(mc.wet_bulb_temperature(pm * units.hPa, tm * units.degC, dm * units.degC).to("degC").m)
+    th = (tw + 273.15) * (1000.0 / pm) ** ROCP - 273.15
+    thm = th - _wobf(th) + _wobf(tw)
+    g = np.exp(np.linspace(math.log(pm), math.log(ps), 60))
+    tp = np.array([_satlift(p, thm) for p in g])
+    b = np.interp(-np.log(g), -np.log(P), Tt) - tp
+    bm = 0.5 * (b[1:] + b[:-1])
+    return RD * float(np.sum(np.clip(bm, 0, None) * np.diff(np.log(g))))
+
+
+def ml_parcel(Pd, Td, Tdd, Zd, z_sfc, depth_m=500.0):
+    """Mixed-layer parcel of the lowest depth_m metres (mean potential temperature and mixing ratio)."""
+    import metpy.calc as mc
+    from metpy.units import units
+    ptop = float(np.exp(np.interp(z_sfc + depth_m, Zd, np.log(Pd))))
+    depth = max(1.0, float(Pd[0]) - ptop)
+    p0, t0, d0 = mc.mixed_parcel(Pd * units.hPa, Td * units.degC, Tdd * units.degC, depth=depth * units.hPa)
+    return float(p0.m), float(t0.to("degC").m), float(d0.to("degC").m)
+
+
+def compute_indices(out, z_sfc, p_sfc):
+    """All parameters of out["x"] (and the parcel curve out["g"]) from out["lv"] and out["w"].
+    Used for new soundings and to recalculate stored ones."""
+    import metpy.calc as mc
+    from metpy.units import units
+    lv = out["lv"]
+    P = np.array([l[0] for l in lv], float)
+    Z = np.array([l[1] for l in lv], float)
+    Tt = np.array([l[2] for l in lv], float)
+    TD = np.array([np.nan if l[3] is None else l[3] for l in lv], float)
+    out["x"] = {}
+    out["g"] = []
+    out.pop("tw", None)
     # --- thermodynamics (needs dew point)
     dm = ~np.isnan(TD)
     x = out["x"]
@@ -263,54 +427,54 @@ def process(item):
                 x["tt"] = r0(mc.total_totals_index(pq, tq, dq).m)
             except Exception:
                 pass
-        # parcels need the profile to reach at least 500 hPa
+        # parcels need the profile to reach at least 500 hPa.
+        # CAPE/CIN with the virtual-temperature correction; mixed layer = lowest 500 m
+        # (as in thundeR and the European studies the thresholds come from)
         if Pd[-1] <= 500:
+            def put(pref, r):
+                if "cape" in r:
+                    x[pref + "cape"] = r0(r["cape"])
+                    if pref != "mu":
+                        x[pref + "cin"] = r0(r["cin"])
+                return r
             try:
-                c, n = mc.surface_based_cape_cin(pq, tq, dq)
-                x["sbcape"], x["sbcin"] = r0(c.m), r0(n.m)
+                put("sb", parcel_v(P, Tt, TD, Z, z_sfc, float(Pd[0]), float(Td[0]), float(Tdd[0])))
             except Exception:
                 pass
             try:
-                c, n = mc.most_unstable_cape_cin(pq, tq, dq)
-                x["mucape"] = r0(c.m)
+                mp, mt, md, _ = mc.most_unstable_parcel(pq, tq, dq, depth=300 * units.hPa)
+                put("mu", parcel_v(P, Tt, TD, Z, z_sfc, float(mp.m), float(mt.to("degC").m), float(md.to("degC").m)))
             except Exception:
                 pass
             try:
-                c, n = mc.mixed_layer_cape_cin(pq, tq, dq, depth=100 * units.hPa)
-                x["mlcape"], x["mlcin"] = r0(c.m), r0(n.m)
-                p0, t0, d0 = mc.mixed_parcel(pq, tq, dq, depth=100 * units.hPa)
-                # ML parcel on a regular ln-p grid, plus the environment there
-                grid = np.exp(np.linspace(math.log(p_sfc), math.log(max(100.0, float(Pd[-1]))), 70))
-                prof = mc.parcel_profile(grid * units.hPa, t0, d0).to("degC").m
-                env = np.array([logp_interp(g, Pd, Td) for g in grid])
+                p0, t0, d0 = ml_parcel(Pd, Td, Tdd, Zd, z_sfc)
+                r = put("ml", parcel_v(P, Tt, TD, Z, z_sfc, p0, t0, d0))
+                # ML parcel on a regular ln-p grid, plus the environment there (chart)
+                grid = np.exp(np.linspace(math.log(p_sfc), math.log(max(100.0, float(P[-1]))), 70))
+                prof = sharp_parcel(p0, t0, d0, grid)[0]
+                env = np.array([logp_interp(g, P, Tt) for g in grid])
                 out["g"] = [[r1(grid[i]), r1(env[i]), r1(prof[i])] for i in range(len(grid))]
-                lclp, lclt = mc.lcl(p0, t0, d0)
-                x["lcl"] = r0(logp_interp(lclp.m, Pd, Zd) - z_sfc) if lclp.m <= p_sfc else 0
-                x["lclp"] = r0(lclp.m)
-                prof_on_p = mc.parcel_profile(pq, t0, d0)
-                try:
-                    lfcp, _ = mc.lfc(pq, tq, dq, prof_on_p)
-                    if not np.isnan(lfcp.m):
-                        x["lfc"] = r0(logp_interp(lfcp.m, Pd, Zd) - z_sfc)
-                        x["lfcp"] = r0(lfcp.m)
-                except Exception:
-                    pass
-                try:
-                    elp, _ = mc.el(pq, tq, dq, prof_on_p)
-                    if not np.isnan(elp.m):
-                        x["el"] = r0(logp_interp(elp.m, Pd, Zd) - z_sfc)
-                        x["elp"] = r0(elp.m)
-                except Exception:
-                    pass
-                i5 = np.argmin(np.abs(grid - 500))
-                if abs(grid[i5] - 500) < 15 and not np.isnan(env[i5]):
-                    x["li"] = r1(env[i5] - prof[i5])
+                lclp = r["lclp"]
+                x["lcl"] = r0(logp_interp(lclp, P, Z) - z_sfc) if lclp <= p_sfc else 0
+                x["lclp"] = r0(lclp)
+                if r.get("lfcp"):
+                    x["lfc"] = r0(logp_interp(r["lfcp"], P, Z) - z_sfc)
+                    x["lfcp"] = r0(r["lfcp"])
+                if r.get("elp"):
+                    x["el"] = r0(logp_interp(r["elp"], P, Z) - z_sfc)
+                    x["elp"] = r0(r["elp"])
+                # lifted index: virtual temperatures at 500 hPa, ML parcel (as thundeR)
+                e5 = logp_interp(500, P, Tt)
+                d5 = logp_interp(500, Pd, Tdd)
+                if not np.isnan(e5):
+                    tp5 = sharp_parcel(p0, t0, d0, np.array([500.0]))[0][0]
+                    we5 = 0.0 if np.isnan(d5) else float(mixr(np.array(d5), np.array(500.0)))
+                    x["li"] = r1(tvirt(e5, we5) - tvirt(tp5, float(mixr(np.array(tp5), np.array(500.0)))))
             except Exception:
                 pass
             if Pd[-1] <= 400:
                 try:
-                    dc, _, _ = mc.downdraft_cape(pq, tq, dq)
-                    x["dcape"] = r0(dc.m)
+                    x["dcape"] = r0(dcape_sharp(P, Tt, TD))
                 except Exception:
                     pass
 

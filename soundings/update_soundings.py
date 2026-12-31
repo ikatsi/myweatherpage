@@ -16,6 +16,10 @@ Two modes, both working on the server folder private_data/soundings/ over FTPS
             copy within 2 hours included). Stored soundings that IGRA does not have,
             Wyoming ones included, are kept as they are. Then rebuilds climo.json, cycle.json and heat_t850.json (build_climo.py).
 
+  recompute One-off, after a change in how the parameters are calculated: recalculates
+            every stored sounding (Wyoming ones included) from its stored levels,
+            then rebuilds climo.json, cycle.json and heat_t850.json.
+
 New soundings get the checks that need no neighbouring soundings: physical
 bounds, the hydrostatic layer check (build_pct.py), and a robust z-score against
 the day's percentiles (pct/DDD.json). Flagged values go to qc.json, so the page
@@ -30,13 +34,14 @@ Usage:
   python3 update_soundings.py wyoming [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--hours 00,12]
                                       [--stations 16716,16622,16754] [--max-minutes 80] [--local DIR]
   python3 update_soundings.py igra [--stations ...] [--local DIR]
+  python3 update_soundings.py recompute [--stations ...] [--local DIR]
 """
 import argparse, datetime as dt, ftplib, gzip, html, io, json, math, os, re, ssl, subprocess
 import sys, tempfile, time, urllib.error, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from build_soundings import process, read_igra          # same processing as the archive
+from build_soundings import process, read_igra, compute_indices          # same processing as the archive
 from build_pct import BOUNDS, hydro_check, VARS
 
 STATIONS = {"16716": 43.0, "16622": 4.0, "16754": 39.0}   # WMO id: station height (m), used only if missing
@@ -55,18 +60,35 @@ class Store:
         self.cache = tempfile.mkdtemp(prefix="snd_")
         self.changed = set()
         self.ftp = None
+        self.root = ""
         if not local:
-            ctx = ssl.create_default_context()
-            self.ftp = ftplib.FTP_TLS(context=ctx, timeout=60)
-            self.ftp.connect(os.environ["SND_FTP_HOST"], 21)
-            # the server's certificate is issued for the hosting server's name, not ftp.e-kairos.gr:
-            # connect to SND_FTP_HOST, check the certificate against SND_FTP_CERT_NAME (as publish_aither.py does)
-            if os.environ.get("SND_FTP_CERT_NAME"):
-                self.ftp.host = os.environ["SND_FTP_CERT_NAME"]
-            self.ftp.login(os.environ["SND_FTP_USER"], os.environ["SND_FTP_PASS"])
-            self.ftp.prot_p()
-            self.ftp.set_pasv(True)
-            self.root = os.environ.get("SND_FTP_DIR", "").rstrip("/")
+            self._connect()
+
+    def _connect(self):
+        ctx = ssl.create_default_context()
+        self.ftp = ftplib.FTP_TLS(context=ctx, timeout=60)
+        self.ftp.connect(os.environ["SND_FTP_HOST"], 21)
+        # the server's certificate is issued for the hosting server's name, not ftp.e-kairos.gr:
+        # connect to SND_FTP_HOST, check the certificate against SND_FTP_CERT_NAME (as publish_aither.py does)
+        if os.environ.get("SND_FTP_CERT_NAME"):
+            self.ftp.host = os.environ["SND_FTP_CERT_NAME"]
+        self.ftp.login(os.environ["SND_FTP_USER"], os.environ["SND_FTP_PASS"])
+        self.ftp.prot_p()
+        self.ftp.set_pasv(True)
+        self.root = os.environ.get("SND_FTP_DIR", "").rstrip("/")
+
+    def alive(self):
+        """Reconnect if the server dropped the connection during a long calculation."""
+        if self.local:
+            return
+        try:
+            self.ftp.voidcmd("NOOP")
+        except Exception:
+            try:
+                self.ftp.close()
+            except Exception:
+                pass
+            self._connect()
 
     def _remote(self, rel):
         return (self.root + "/" + rel) if self.root else rel
@@ -115,6 +137,7 @@ class Store:
     def commit(self):
         """Upload changed files; month files and qc.json first, index.txt last (the page reads it first)."""
         order = sorted(self.changed, key=lambda r: (r.endswith("index.txt"), r))
+        self.alive()
         for rel in order:
             p = self.path(rel)
             if self.local:
@@ -416,20 +439,59 @@ def run_igra(store, stations):
         print("%s: IGRA %s–%s · %d soundings (replaced %d; Wyoming soundings IGRA lacks, kept: %d)"
               % (st, k0, k1, len(new), replaced, kept_wyo))
 
-        # climatology: needs every month file of the station
-        for fn in store.listdir(st):
-            if fn.endswith(".json.gz"):
-                store.get(st + "/" + fn)
-        subprocess.run([sys.executable, os.path.join(HERE, "build_climo.py"), store.cache, st], check=True)
-        for fn in ("climo.json", "cycle.json", "heat_t850.json"):
-            with open(store.path(st + "/" + fn), "rb") as f:
-                store.write(st + "/" + fn, f.read())
+        rebuild_climo(store, st)
+
+
+def rebuild_climo(store, st):
+    """climo.json, cycle.json and heat_t850.json from every month file of the station."""
+    store.alive()
+    store.get(st + "/qc.json")
+    for fn in store.listdir(st):
+        if fn.endswith(".json.gz"):
+            store.get(st + "/" + fn)
+    subprocess.run([sys.executable, os.path.join(HERE, "build_climo.py"), store.cache, st], check=True)
+    for fn in ("climo.json", "cycle.json", "heat_t850.json"):
+        with open(store.path(st + "/" + fn), "rb") as f:
+            store.write(st + "/" + fn, f.read())
+
+
+def _recompute_one(s):
+    x = s.get("x", {})
+    z_sfc = x.get("zsfc", s["lv"][0][1])
+    p_sfc = x.get("psfc", s["lv"][0][0])
+    try:
+        return compute_indices(s, z_sfc, p_sfc)
+    except Exception:
+        return s
+
+
+def run_recompute(store, stations):
+    """One-off: recalculates the parameters of every stored sounding (IGRA and Wyoming)
+    from its stored levels, with the current definitions, then rebuilds the climatology."""
+    from multiprocessing import Pool
+    for st in stations:
+        files = [fn for fn in store.listdir(st) if fn.endswith(".json.gz") and len(fn) == 15]
+        for fn in files:
+            store.get(st + "/" + fn)
+        print("%s: %d month files downloaded" % (st, len(files)), flush=True)
+        n = 0
+        t0 = time.time()
+        with Pool(max(1, (os.cpu_count() or 2))) as pool:
+            for fn in files:
+                rel = st + "/" + fn
+                recs = json.load(gzip.open(store.path(rel), "rt", encoding="utf-8"))
+                new = pool.map(_recompute_one, recs, chunksize=10)
+                data = gzip.compress(json.dumps(new, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), 9)
+                store.write(rel, data)
+                n += len(new)
+        print("%s: %d soundings recalculated in %d min" % (st, n, (time.time() - t0) / 60), flush=True)
+        rebuild_climo(store, st)
 
 
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=("wyoming", "igra"))
+    ap.add_argument("mode", choices=("wyoming", "igra", "recompute"))
     ap.add_argument("--since", default="")
     ap.add_argument("--stations", default=",".join(STATIONS))
     ap.add_argument("--local", default="")
@@ -445,6 +507,8 @@ def main():
             until = dt.date.fromisoformat(a.until) if a.until else None
             hours = tuple(h for h in (0, 12) if "%02d" % h in a.hours.split(","))
             run_wyoming(store, stations, since, until, hours or HOURS, a.max_minutes)
+        elif a.mode == "recompute":
+            run_recompute(store, stations)
         else:
             run_igra(store, stations)
     finally:
