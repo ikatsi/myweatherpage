@@ -1,20 +1,18 @@
 # .github/workflows/soundings.yml — keeps the sounding corpus of e-kairos.gr up to date.
-# Started by cronjobs/trigger_soundings.php (EasyCron), or by hand with "Run workflow":
-#   mode wyoming : 00/12 UTC soundings from the University of Wyoming that the corpus lacks
-#                  (marked as provisional); since/until/hours/stations allow filling past gaps
-#   mode igra    : NOAA IGRA v2 replaces the soundings it has (Wyoming copies included) and
-#                  keeps the rest; then climo.json, cycle.json and heat_t850.json are rebuilt
-# Scripts: soundings/ in this repository (build_soundings.py, build_pct.py, build_climo.py,
-# update_soundings.py). Secrets: SND_FTP_HOST, SND_FTP_CERT_NAME, SND_FTP_USER, SND_FTP_PASS, SND_FTP_DIR.
+# Started only by cronjobs/trigger_soundings.php (EasyCron) or by hand («Run workflow»):
+#   wyoming   : new 00/12 UTC soundings from the University of Wyoming (marked as provisional)
+#   igra      : NOAA IGRA v2 replaces the soundings it has, then the climatology is rebuilt
+#   recompute : one-off, recalculates the parameters of every stored sounding, then the climatology
+# Secrets: SND_FTP_HOST, SND_FTP_CERT_NAME, SND_FTP_USER, SND_FTP_PASS, SND_FTP_DIR.
 name: Soundings
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'wyoming or igra'
+        description: 'wyoming, igra or recompute'
         type: choice
-        options: [wyoming, igra]
+        options: [wyoming, igra, recompute]
         default: wyoming
       since:
         description: 'wyoming only: first date to check (YYYY-MM-DD); empty = yesterday'
@@ -29,7 +27,7 @@ on:
         type: string
         default: '00,12'
       stations:
-        description: 'comma-separated WMO ids'
+        description: 'stations (WMO ids, comma separated)'
         type: string
         default: '16716,16622,16754'
 
@@ -40,7 +38,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -51,10 +49,10 @@ jobs:
       - name: Update
         env:
           SND_FTP_HOST: ${{ secrets.SND_FTP_HOST }}
+          SND_FTP_CERT_NAME: ${{ secrets.SND_FTP_CERT_NAME }}
           SND_FTP_USER: ${{ secrets.SND_FTP_USER }}
           SND_FTP_PASS: ${{ secrets.SND_FTP_PASS }}
           SND_FTP_DIR: ${{ secrets.SND_FTP_DIR }}
-          SND_FTP_CERT_NAME: ${{ secrets.SND_FTP_CERT_NAME }}
           PYTHONUNBUFFERED: '1'
           MODE: ${{ inputs.mode || 'wyoming' }}
           SINCE: ${{ inputs.since }}
@@ -66,5 +64,5 @@ jobs:
           if [ "$MODE" = "wyoming" ]; then
             python3 update_soundings.py wyoming --since "$SINCE" --until "$UNTIL" --hours "$HOURS" --stations "$STATIONS"
           else
-            python3 update_soundings.py igra --stations "$STATIONS"
+            python3 update_soundings.py "$MODE" --stations "$STATIONS"
           fi
