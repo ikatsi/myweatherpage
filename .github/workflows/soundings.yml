@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'wyoming, igra or recompute'
+        description: 'wyoming, igra, recompute or era5'
         type: choice
-        options: [wyoming, igra, recompute]
+        options: [wyoming, igra, recompute, era5]
         default: wyoming
       since:
         description: 'wyoming only: first date to check (YYYY-MM-DD); empty = yesterday'
