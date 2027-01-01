@@ -3,18 +3,29 @@
 """
 update_soundings.py — keeps the e-kairos.gr sounding corpus up to date.
 
-Two modes, both working on the server folder private_data/soundings/ over FTPS
+Four modes, all working on the server folder private_data/soundings/ over FTPS
 (or on a local copy with --local, for testing):
 
   wyoming   Fetches the 00 and 12 UTC soundings that are missing since --since
             (default: yesterday) from the University of Wyoming, processes them
             exactly like build_soundings.py and adds them, marked "src":"wyo".
             Runs twice a day (GitHub Actions). 06 UTC is never fetched.
+            A time that holds only an ERA5 reconstruction is fetched too; a real sounding
+            found for it replaces the reconstruction.
 
   igra      Monthly. Downloads NOAA IGRA v2 "year-to-date" file of each station.
             Every IGRA sounding replaces the stored one of the same time (a Wyoming
             copy within 2 hours included). Stored soundings that IGRA does not have,
-            Wyoming ones included, are kept as they are. Then rebuilds climo.json, cycle.json and heat_t850.json (build_climo.py).
+            Wyoming ones included, are kept as they are. ERA5 reconstructions of the same time
+            are replaced too. Then rebuilds climo.json, cycle.json and heat_t850.json (build_climo.py).
+
+  era5      By hand, after new ERA5 data: reads the files written by "era5_build.py --export"
+            and uploaded to era5/<station>/YYYY-MM.json.gz, and adds each ERA5 sounding, marked
+            "src":"era5", only where the station has no real sounding within 2 hours
+            (11 or 13 UTC counts as the real 12 UTC, 23 UTC as the real 00 UTC). A real
+            sounding is never replaced. ERA5 soundings already stored are updated. The list of
+            ERA5 times is kept in <station>/era5.txt for the pages. Then rebuilds climo.json,
+            cycle.json and heat_t850.json.
 
   recompute One-off, after a change in how the parameters are calculated: recalculates
             every stored sounding (Wyoming ones included) from its stored levels,
@@ -35,6 +46,7 @@ Usage:
                                       [--stations 16716,16622,16754] [--max-minutes 80] [--local DIR]
   python3 update_soundings.py igra [--stations ...] [--local DIR]
   python3 update_soundings.py recompute [--stations ...] [--local DIR]
+  python3 update_soundings.py era5 [--stations ...] [--local DIR]
 """
 import argparse, datetime as dt, ftplib, gzip, html, io, json, math, os, re, ssl, subprocess
 import sys, tempfile, time, urllib.error, urllib.request, zipfile
@@ -45,6 +57,7 @@ from build_soundings import process, read_igra, compute_indices          # same 
 from build_pct import BOUNDS, hydro_check, VARS
 
 STATIONS = {"16716": 43.0, "16622": 4.0, "16754": 39.0}   # WMO id: station height (m), used only if missing
+ERA5_DIR = "era5"        # era5/<station>/YYYY-MM.json.gz: ERA5 reconstructions waiting to be added (era5_build.py --export)
 HOURS = (0, 12)
 WYO_URL = "https://weather.uwyo.edu/wsgi/sounding"
 IGRA_Y2D = "https://www.ncei.noaa.gov/data/integrated-global-radiosonde-archive/access/data-y2d/"
@@ -205,6 +218,50 @@ def save_qc(store, st, qc):
     store.write(st + "/qc.json", json.dumps(qc, separators=(",", ":"), sort_keys=True).encode("utf-8"))
 
 
+def load_era5_keys(store, st):
+    """Times of the station that hold an ERA5 reconstruction, not a real sounding."""
+    p = store.get(st + "/era5.txt")
+    if not p:
+        return set()
+    with open(p, encoding="ascii") as f:
+        return {l.strip() for l in f if len(l.strip()) == 10}
+
+
+def save_era5_keys(store, st, keys):
+    store.write(st + "/era5.txt", "".join(k + "\n" for k in sorted(keys)).encode("ascii"))
+
+
+def same_time(a, b):
+    """Within 2 hours: the same launch under two nominal hours."""
+    ta = dt.datetime.strptime(a, "%Y%m%d%H"); tb = dt.datetime.strptime(b, "%Y%m%d%H")
+    return abs((ta - tb).total_seconds()) <= 7200
+
+
+def near_keys(key):
+    """The key and the keys up to 2 hours before and after it."""
+    t = dt.datetime.strptime(key, "%Y%m%d%H")
+    return [(t + dt.timedelta(hours=h)).strftime("%Y%m%d%H") for h in (-2, -1, 0, 1, 2)]
+
+
+def drop_era5_near(store, st, key, months, keys, e5, qc):
+    """A real sounding for KEY arrived: remove every ERA5 reconstruction within 2 hours of it
+    (the one at KEY itself is then overwritten by the caller). Returns how many."""
+    n = 0
+    for nk in near_keys(key):
+        if nk not in e5:
+            continue
+        ym = nk[:6]
+        if ym not in months:
+            months[ym] = load_month(store, st, nk, keys)
+        if nk != key and months[ym].get(nk, {}).get("src") == "era5":
+            del months[ym][nk]
+            keys.discard(nk)
+        e5.discard(nk)
+        qc.pop(nk, None)
+        n += 1
+    return n
+
+
 def day_of_leap_year(key):
     return (dt.date(2000, int(key[4:6]), int(key[6:8])) - dt.date(2000, 1, 1)).days + 1
 
@@ -319,6 +376,8 @@ def run_wyoming(store, stations, since, until=None, hours=HOURS, max_minutes=80)
             break
         keys = load_index(store, st)
         qc = load_qc(store, st)
+        e5 = load_era5_keys(store, st)
+        e5_before = set(e5)
         months, added = {}, []
         for day in days:
             if time.time() > t_end:
@@ -328,7 +387,7 @@ def run_wyoming(store, stations, since, until=None, hours=HOURS, max_minutes=80)
             for hh in hours:
                 want = dt.datetime(day.year, day.month, day.day, hh)
                 key = want.strftime("%Y%m%d%H")
-                if key in keys or now < want + dt.timedelta(minutes=WYO_READY_MIN):
+                if (key in keys and key not in e5) or now < want + dt.timedelta(minutes=WYO_READY_MIN):
                     continue
                 url = wyo_url(st, day, hh)
                 try:
@@ -359,6 +418,9 @@ def run_wyoming(store, stations, since, until=None, hours=HOURS, max_minutes=80)
                 ym = key[:6]
                 if ym not in months:
                     months[ym] = load_month(store, st, key, keys)
+                n5 = drop_era5_near(store, st, key, months, keys, e5, qc)
+                if n5:
+                    print("  %s %s: replaces %d ERA5 reconstruction(s)" % (st, key, n5))
                 months[ym][key] = rec
                 keys.add(key)
                 bad = light_qc(store, st, rec)
@@ -374,6 +436,8 @@ def run_wyoming(store, stations, since, until=None, hours=HOURS, max_minutes=80)
         if added:
             save_index(store, st, keys)
             save_qc(store, st, qc)
+        if e5 != e5_before:
+            save_era5_keys(store, st, e5)
         print("%s: %d new" % (st, len(added)))
 
 
@@ -414,25 +478,29 @@ def run_igra(store, stations):
         if not keys and store.listdir(st):
             raise RuntimeError("%s: index.txt missing or empty but the station folder is not; nothing written" % st)
         qc = load_qc(store, st)
+        e5 = load_era5_keys(store, st)
+        e5_before = set(e5)
 
-        def same_time(a, b):            # within 2 hours: the same launch under two nominal hours
-            ta = dt.datetime.strptime(a, "%Y%m%d%H"); tb = dt.datetime.strptime(b, "%Y%m%d%H")
-            return abs((ta - tb).total_seconds()) <= 7200
-
-        # IGRA's soundings replace the stored ones with the same time (Wyoming copies included);
-        # stored soundings IGRA does not have are kept as they are (Wyoming ones stay marked "wyo")
+        # IGRA's soundings replace the stored ones with the same time (Wyoming copies and ERA5
+        # reconstructions included); stored soundings IGRA does not have are kept as they are
+        # (Wyoming ones stay marked "wyo", ERA5 ones "era5")
         months_new = {}
         for k in new:
             months_new.setdefault(k[:6], []).append(k)
-        replaced = kept_wyo = 0
+        replaced = kept_wyo = replaced_e5 = 0
         for ym in sorted(months_new):
             key = ym + "0100"
             recs = load_month(store, st, key, keys)
             for k in months_new[ym]:
-                for ok in [ok for ok in recs if ok != k and recs[ok].get("src") == "wyo" and same_time(ok, k)]:
-                    del recs[ok]; keys.discard(ok); qc.pop(ok, None); replaced += 1
+                for ok in [ok for ok in recs if ok != k and recs[ok].get("src") in ("wyo", "era5") and same_time(ok, k)]:
+                    if recs[ok].get("src") == "era5":
+                        replaced_e5 += 1
+                    del recs[ok]; keys.discard(ok); e5.discard(ok); qc.pop(ok, None); replaced += 1
                 if k in recs:
                     replaced += 1
+                    if recs[k].get("src") == "era5":
+                        replaced_e5 += 1
+                e5.discard(k)
                 recs[k] = new[k]
                 keys.add(k)
                 qc.pop(k, None)
@@ -443,8 +511,10 @@ def run_igra(store, stations):
             save_month(store, st, key, recs)
         save_index(store, st, keys)
         save_qc(store, st, qc)
-        print("%s: IGRA %s–%s · %d soundings (replaced %d; Wyoming soundings IGRA lacks, kept: %d)"
-              % (st, k0, k1, len(new), replaced, kept_wyo))
+        if e5 != e5_before:
+            save_era5_keys(store, st, e5)
+        print("%s: IGRA %s–%s · %d soundings (replaced %d, of them ERA5 reconstructions %d; Wyoming soundings IGRA lacks, kept: %d)"
+              % (st, k0, k1, len(new), replaced, replaced_e5, kept_wyo))
 
         rebuild_climo(store, st)
 
@@ -498,10 +568,65 @@ def run_recompute(store, stations):
         rebuild_climo(store, st)
 
 
+# ---------------------------------------------------------------- ERA5 reconstructions
+def run_era5(store, stations):
+    """Adds the ERA5 reconstructions waiting in era5/<station>/ where there is no real sounding."""
+    for st in stations:
+        files = [fn for fn in store.listdir(ERA5_DIR + "/" + st) if re.match(r"\d{4}-\d{2}\.json\.gz$", fn)]
+        if not files:
+            print("%s: no ERA5 files waiting" % st)
+            continue
+        keys = load_index(store, st)
+        if not keys and store.listdir(st):
+            raise RuntimeError("%s: index.txt missing or empty but the station folder is not; nothing written" % st)
+        qc = load_qc(store, st)
+        e5 = load_era5_keys(store, st)
+        months, changed = {}, set()
+        added = updated = real_there = 0
+        for fn in files:
+            p = store.get(ERA5_DIR + "/" + st + "/" + fn)
+            if not p:
+                raise RuntimeError("%s: %s/%s/%s listed but not downloaded; nothing written" % (st, ERA5_DIR, st, fn))
+            for r in json.load(gzip.open(p, "rt", encoding="utf-8")):
+                k = r.get("t", "")
+                if len(k) != 10 or k[8:] not in ("00", "12") or r.get("src") != "era5":
+                    continue
+                # a real sounding within 2 hours (11 or 13 UTC for 12 UTC, 23 UTC for 00 UTC) always wins
+                if any(nk in keys and nk not in e5 for nk in near_keys(k)):
+                    real_there += 1
+                    continue
+                ym = k[:6]
+                if ym not in months:
+                    months[ym] = load_month(store, st, k, keys)
+                if k in months[ym] and months[ym][k].get("src") != "era5":     # real, though index.txt missed it
+                    real_there += 1
+                    continue
+                if k in e5:
+                    updated += 1
+                else:
+                    added += 1
+                months[ym][k] = r
+                changed.add(ym)
+                keys.add(k); e5.add(k)
+                qc.pop(k, None)
+                bad = light_qc(store, st, r)
+                if bad:
+                    qc[k] = bad
+        for ym in sorted(changed):
+            save_month(store, st, ym + "0100", months[ym])
+        print("%s: ERA5 %d added, %d updated, %d left out (a real sounding exists) · ERA5 times now: %d"
+              % (st, added, updated, real_there, len(e5)))
+        if changed:
+            save_index(store, st, keys)
+            save_qc(store, st, qc)
+            save_era5_keys(store, st, e5)
+            rebuild_climo(store, st)
+
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=("wyoming", "igra", "recompute"))
+    ap.add_argument("mode", choices=("wyoming", "igra", "recompute", "era5"))
     ap.add_argument("--since", default="")
     ap.add_argument("--stations", default=",".join(STATIONS))
     ap.add_argument("--local", default="")
@@ -519,6 +644,8 @@ def main():
             run_wyoming(store, stations, since, until, hours or HOURS, a.max_minutes)
         elif a.mode == "recompute":
             run_recompute(store, stations)
+        elif a.mode == "era5":
+            run_era5(store, stations)
         else:
             run_igra(store, stations)
     except BaseException:

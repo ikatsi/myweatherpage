@@ -30,6 +30,11 @@ Definitions
                      moisture of the lowest 100 hPa is far outside its season (robust z > 5);
                      MUCAPE alone is dropped when it is negative or below MLCAPE − 100 J/kg
 
+ERA5 reconstructions ("src":"era5") count like every other sounding. For the pages'
+asterisks: "era5_n" (how many), and beside each count table a table of the same shape
+("…_e5") with how many of its soundings are ERA5 reconstructions (written only when the
+station has any). Which single soundings are ERA5 the pages read from era5.txt.
+
 Usage: python3 build_climo.py OUT STATION
 """
 import gzip, json, math, os, sys, datetime as dt
@@ -192,7 +197,8 @@ def build_cycle(rows, sdir, st, y0, y1):
         json.dump({"station": st, "upto": max(r["k"] for r in rows),
                    "days": {d.isoformat(): v for d, v in sorted(seen.items())}}, f, separators=(",", ":"))
 
-    res = {"station": st, "y0": y0, "y1": y1, "hours": {}, "spikes": spikes}
+    res = {"station": st, "y0": y0, "y1": y1, "hours": {}, "spikes": spikes,
+           "era5_n": sum(1 for r in rows if r["e5"])}
     for hc in HOUR_CLASSES:
         seen = set(); R = []
         for r in sorted((r for r in rows if r["hc"] == hc), key=lambda r: r["k"]):
@@ -235,7 +241,7 @@ def build_cycle(rows, sdir, st, y0, y1):
     months = {}
     for m in range(1, 13):
         L = [r for r in rows if r["t"].month == m]
-        months[str(m)] = {"n": len(L),
+        months[str(m)] = {"n": len(L), "n5": sum(1 for r in L if r["e5"]),
                           "t850_lo": rec(L, "t850", True), "t850_hi": rec(L, "t850", False),
                           "th5_lo": rec(L, "th5", True), "th5_hi": rec(L, "th5", False),
                           "frz_lo": rec(L, "frz", True), "frz_hi": rec(L, "frz", False),
@@ -273,7 +279,7 @@ def main():
         k = s["t"]; x = s["x"]; bad = set(qc.get(k, []))
         t = dt.datetime(int(k[:4]), int(k[4:6]), int(k[6:8]), int(k[8:10]))
         day = (t + dt.timedelta(hours=2)).date() if t.hour == 23 else t.date()   # 23 UTC launch = next day's 00 UTC
-        r = {"k": k, "t": t, "day": day, "hc": hour_class(t.hour),
+        r = {"k": k, "t": t, "day": day, "hc": hour_class(t.hour), "e5": s.get("src") == "era5",
              "ml": x.get("mlcape"), "mu": x.get("mucape"), "sh6": x.get("sh6"), "dc": x.get("dcape"),
              "ml_raw": x.get("mlcape"), "mu_raw": x.get("mucape"),
              "pw": x.get("pw") if "pw" not in bad else None,
@@ -326,6 +332,8 @@ def main():
                     r["ml"] = None; r["mu"] = None; r["capeqc"] = True
 
     res = {"station": st, "y0": min(r["t"].year for r in rows), "y1": max(r["t"].year for r in rows), "hours": {}}
+    n5 = sum(1 for r in rows if r["e5"])
+    res["era5_n"] = n5
 
     for hc in HOUR_CLASSES:
         R = [r for r in rows if r["hc"] == hc]
@@ -340,28 +348,42 @@ def main():
         # --- thunderstorms: annual cycle and month × decade (only soundings with MLCAPE)
         mon = [[0, 0, 0, 0] for _ in range(12)]
         grid = defaultdict(lambda: [[0, 0] for _ in range(12)])
+        mon5 = [[0, 0, 0, 0] for _ in range(12)]                  # the ERA5 part of the same counts
+        grid5 = defaultdict(lambda: [[0, 0] for _ in range(12)])
         for r in R:
             if r["ml"] is None:
                 continue
             m = r["day"].month - 1
             u5 = r["ml"] >= 500; u10 = r["ml"] >= 1000
             org = u5 and r["sh6"] is not None and r["sh6"] >= 25
-            mon[m][0] += 1; mon[m][1] += u5; mon[m][2] += u10; mon[m][3] += org
             dec = "%d" % (r["day"].year // 10 * 10)
-            grid[dec][m][0] += 1; grid[dec][m][1] += u5
+            for M, G in ((mon, grid), (mon5, grid5)) if r["e5"] else ((mon, grid),):
+                M[m][0] += 1; M[m][1] += u5; M[m][2] += u10; M[m][3] += org
+                G[dec][m][0] += 1; G[dec][m][1] += u5
         H["storm_month"] = [c if c[0] >= MIN_N_MONTH else [c[0], None, None, None] for c in mon]
         H["storm_grid"] = {d: [c if c[0] >= MIN_N_CELL else [c[0], None] for c in grid[d]] for d in sorted(grid)}
+        if n5:
+            H["storm_month_e5"] = mon5
+            H["storm_grid_e5"] = {d: grid5[d] for d in sorted(grid5)}
         # --- snow: by month of the season and by winter
         smon = {m: [0, 0, 0, 0] for m in (11, 12, 1, 2, 3, 4)}
         swin = defaultdict(lambda: [0, 0, 0, 0])
+        smon5 = {m: [0, 0, 0, 0] for m in (11, 12, 1, 2, 3, 4)}
+        swin5 = defaultdict(lambda: [0, 0, 0, 0])
         for r in R:
             w = winter_of(r["day"])
             if w is None or r["snow_low"] is None:
                 continue
-            for c in (smon[r["day"].month], swin[w]):
+            cells = [smon[r["day"].month], swin[w]]
+            if r["e5"]:
+                cells += [smon5[r["day"].month], swin5[w]]
+            for c in cells:
                 c[0] += 1; c[1] += r["snow_low"]; c[2] += r["snow_moist"]; c[3] += r["snow_mid"]
         H["snow_month"] = {str(m): (c if c[0] >= MIN_N_MONTH else [c[0], None, None, None]) for m, c in smon.items()}
         H["snow_winter"] = {w: (c if c[0] >= MIN_N_WINTER else [c[0], None, None, None]) for w, c in sorted(swin.items())}
+        if n5:
+            H["snow_month_e5"] = {str(m): c for m, c in smon5.items()}
+            H["snow_winter_e5"] = {w: c for w, c in sorted(swin5.items())}
         res["hours"][hc] = H
 
     # --- record lists (every sounding)
@@ -394,7 +416,7 @@ def main():
         c = [r for r in L if r["t850"] is not None]
         mn = min(c, key=lambda r: r["t850"]) if c else None
         sn = sorted(r["k"] for r in L if r["snow_low"])
-        wins[w] = {"n": len(L),
+        wins[w] = {"n": len(L), "n5": sum(1 for r in L if r["e5"]),
                    "min": [mn["k"], mn["t850"], mn["th5"], mn["wbz"]] if mn else None,
                    "first": sn[0] if sn else None, "last": sn[-1] if sn else None, "nsnow": len(sn)}
     res["winters"] = wins
