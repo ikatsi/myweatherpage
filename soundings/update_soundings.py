@@ -166,9 +166,14 @@ def month_rel(st, key):
     return "%s/%s-%s.json.gz" % (st, key[:4], key[4:6])
 
 
-def load_month(store, st, key):
+def load_month(store, st, key, keys=None):
     p = store.get(month_rel(st, key))
     if not p:
+        # index.txt lists soundings of this month but the file did not come down:
+        # stop rather than write a month file without them
+        if keys and any(k[:6] == key[:6] for k in keys):
+            raise RuntimeError("%s: %s listed in index.txt but not downloaded; nothing written"
+                               % (st, month_rel(st, key)))
         return {}
     return {s["t"]: s for s in json.load(gzip.open(p, "rt", encoding="utf-8"))}
 
@@ -353,7 +358,7 @@ def run_wyoming(store, stations, since, until=None, hours=HOURS, max_minutes=80)
                 rec["src"] = "wyo"
                 ym = key[:6]
                 if ym not in months:
-                    months[ym] = load_month(store, st, key)
+                    months[ym] = load_month(store, st, key, keys)
                 months[ym][key] = rec
                 keys.add(key)
                 bad = light_qc(store, st, rec)
@@ -406,6 +411,8 @@ def run_igra(store, stations):
             continue
         k0, k1 = min(new), max(new)
         keys = load_index(store, st)
+        if not keys and store.listdir(st):
+            raise RuntimeError("%s: index.txt missing or empty but the station folder is not; nothing written" % st)
         qc = load_qc(store, st)
 
         def same_time(a, b):            # within 2 hours: the same launch under two nominal hours
@@ -420,7 +427,7 @@ def run_igra(store, stations):
         replaced = kept_wyo = 0
         for ym in sorted(months_new):
             key = ym + "0100"
-            recs = load_month(store, st, key)
+            recs = load_month(store, st, key, keys)
             for k in months_new[ym]:
                 for ok in [ok for ok in recs if ok != k and recs[ok].get("src") == "wyo" and same_time(ok, k)]:
                     del recs[ok]; keys.discard(ok); qc.pop(ok, None); replaced += 1
@@ -471,8 +478,11 @@ def run_recompute(store, stations):
     from multiprocessing import Pool
     for st in stations:
         files = [fn for fn in store.listdir(st) if fn.endswith(".json.gz") and len(fn) == 15]
-        for fn in files:
+        print("%s: downloading %d month files…" % (st, len(files)), flush=True)
+        for i, fn in enumerate(files, 1):
             store.get(st + "/" + fn)
+            if i % 100 == 0:
+                print("  %d/%d" % (i, len(files)), flush=True)
         print("%s: %d month files downloaded" % (st, len(files)), flush=True)
         n = 0
         t0 = time.time()
@@ -511,8 +521,11 @@ def main():
             run_recompute(store, stations)
         else:
             run_igra(store, stations)
-    finally:
-        store.commit()
+    except BaseException:
+        # any error: upload nothing, so the server never gets a half-finished set of files
+        print("ERROR: run stopped; nothing was uploaded", flush=True)
+        raise
+    store.commit()
 
 
 if __name__ == "__main__":
