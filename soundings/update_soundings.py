@@ -387,7 +387,9 @@ def run_wyoming(store, stations, since, until=None, hours=HOURS, max_minutes=80)
             for hh in hours:
                 want = dt.datetime(day.year, day.month, day.day, hh)
                 key = want.strftime("%Y%m%d%H")
-                if (key in keys and key not in e5) or now < want + dt.timedelta(minutes=WYO_READY_MIN):
+                # skip when a real sounding exists within 2 hours (IGRA stores some 12 UTC launches as 11 UTC);
+                # a time that holds only an ERA5 reconstruction is asked for
+                if any(nk in keys and nk not in e5 for nk in near_keys(key)) or now < want + dt.timedelta(minutes=WYO_READY_MIN):
                     continue
                 url = wyo_url(st, day, hh)
                 try:
@@ -633,7 +635,9 @@ def main():
     ap.add_argument("--until", default="", help="wyoming: last date to check (YYYY-MM-DD)")
     ap.add_argument("--hours", default="00,12", help="wyoming: 00, 12 or 00,12")
     ap.add_argument("--max-minutes", type=int, default=80, help="wyoming: stop requesting after this long")
+    ap.add_argument("--delay", type=float, default=10.0, help="wyoming: seconds between requests (default 10)")
     a = ap.parse_args()
+    globals()["WYO_DELAY"] = a.delay
     stations = [s for s in a.stations.split(",") if s in STATIONS]
     store = Store(a.local or None)
     try:
